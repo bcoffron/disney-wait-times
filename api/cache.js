@@ -42,16 +42,6 @@ export default async function handler(req, res) {
 
   const key = req.query.key;
 
-  // Debug: list all blobs
-  if (req.method === 'GET' && req.query.debug === '1') {
-    try {
-      const { blobs } = await list({ prefix: 'twize/' });
-      return res.json({ blobs: blobs.map(b => ({ path: b.pathname, size: b.size })) });
-    } catch(e) {
-      return res.json({ error: e.message });
-    }
-  }
-
   if (!key || !VALID_KEYS.includes(key)) {
     return res.status(400).json({ error: 'Invalid key' });
   }

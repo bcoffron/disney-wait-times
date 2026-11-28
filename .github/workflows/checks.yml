@@ -105,6 +105,8 @@ jobs:
         run: node --test test/completeness-read-sites.test.mjs
       - name: Cache legacy builders suite (item 34)
         run: node --test test/cache-legacy-builders.test.mjs
+      - name: Cache debug-listing guard suite
+        run: node --test test/cache-debug-listing.test.mjs
       - name: Trip save day-field preservation suite
         run: node --test test/trip-save-preserve.test.mjs
       - name: Client pushSchedule carry-forward suite
