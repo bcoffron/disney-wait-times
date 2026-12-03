@@ -26,6 +26,9 @@ import { flushPlanChanged } from './plan-changed.js';
 import { recordEpisode } from './push-episodes.js';
 // Per-role routing (PR 2): role map + copy-variant policy.
 import { buildRoleMap, variantFor } from './lib/push-routing.js';
+// Shared park-hours parse (Claude msg 228 item 4): item/window times
+// are read on the park-day clock through dayClockMin (see hmToMin).
+import { dayClockMin } from './lib/park-hours.js';
 
 // Secret path-prefix hardening. When BLOB_PATH_SALT is set, the registry and
 // per-trip blobs live behind an unguessable path segment. Reads are salted-first
@@ -318,15 +321,17 @@ export function heldRideKey(s) {
 
 // The window end an item itself carries, in minutes; -1 when the item
 // has no readable window (the normal case in today's stored shapes).
-export function itemWindowEndMin(it) {
+// nowMin (optional) frames the parse on the park-day clock — see
+// hmToMin: a window ending after midnight reads past 1440.
+export function itemWindowEndMin(it, nowMin) {
   if (!it || typeof it !== 'object') return -1;
   const fields = [it.returnEnd, it.winEnd, it.ll && it.ll.returnEnd, it.ll && it.ll.winEnd];
-  for (const f of fields) { const m = hmToMin(f); if (m >= 0) return m; }
+  for (const f of fields) { const m = hmToMin(f, nowMin); if (m >= 0) return m; }
   // Range-encoded window on an LL item's time ("2:30 PM - 3:30 PM"):
   // the second clock is the window end.
   if (it.ll && typeof it.t === 'string') {
     const clocks = it.t.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/gi);
-    if (clocks && clocks.length >= 2) return hmToMin(clocks[clocks.length - 1]);
+    if (clocks && clocks.length >= 2) return hmToMin(clocks[clocks.length - 1], nowMin);
   }
   return -1;
 }
@@ -354,7 +359,7 @@ export function evaluateRideEligibility(ctx) {
           || nameKey.indexOf(ctx.rideKey + ' ') === 0
           || ctx.rideKey.indexOf(nameKey + ' ') === 0));
     if (!matches) continue;
-    const endMin = hmToMin(rec.returnEnd);
+    const endMin = hmToMin(rec.returnEnd, nowMin);
     if (endMin >= 0) {
       return { eligible: nowMin < endMin, doneAtMin: endMin, via: 'booked-return', parseGaps: gaps };
     }
@@ -368,8 +373,8 @@ export function evaluateRideEligibility(ctx) {
   for (let i = 0; i < items.length; i++) {
     if (itemKeys[i] !== ctx.rideKey) continue;
     const it = items[i];
-    const winEnd = itemWindowEndMin(it);
-    const done = winEnd >= 0 ? winEnd : hmToMin(it && it.t);
+    const winEnd = itemWindowEndMin(it, nowMin);
+    const done = winEnd >= 0 ? winEnd : hmToMin(it && it.t, nowMin);
     if (done < 0) {
       gaps.push({ ride: ctx.liveName, ref: 'item ' + JSON.stringify(String((it && it.h) || '')) + ' t=' + JSON.stringify(String((it && it.t) || '')) });
       continue;
@@ -453,8 +458,23 @@ function commitFireCount(state, rideKey, episodeType, n) {
   state.rides[rideKey] = rec;
 }
 
-// Parse a schedule item time like "8:00 AM" into minutes since midnight; -1 if unparseable.
-function hmToMin(t) {
+// Parse a schedule item time like "8:00 AM" into minutes on the
+// PARK-DAY clock; -1 if unparseable. This folds in the parked
+// ride-alert midnight-hour fix under the shared rule of
+// api/lib/park-hours.js (Claude msg 228 item 4): on a day whose park
+// runs past midnight, an item or window end in the small hours
+// ("12:30 AM") is a time AFTER midnight — 1470 on the day's clock —
+// not minute 30 of the morning. Read naively, a post-midnight ride
+// parsed to ~30 and the upcoming-only gate treated it as done since
+// dawn, suppressing its alerts all evening.
+// The monitor never reads the day's open/close, so the day-frame is
+// relative to now (the caller passes its own nowMin): a parsed time
+// MORE THAN 12 HOURS in the past cannot be this morning's occurrence
+// — it is tonight's after-midnight one (+1440 via dayClockMin). Every
+// other reading is untouched: a 5:36 AM item at 7:36 AM stays a
+// passed morning item, and before midday nothing is ever shifted.
+// Callers without a clock omit nowMin and get the raw parse.
+function hmToMin(t, nowMin) {
   if (!t) return -1;
   const m = String(t).match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
   if (!m) return -1;
@@ -462,7 +482,9 @@ function hmToMin(t) {
   const pm = m[3].toUpperCase() === 'PM';
   if (pm && h !== 12) h += 12;
   if (!pm && h === 12) h = 0;
-  return h * 60 + mn;
+  const raw = h * 60 + mn;
+  if (typeof nowMin !== 'number' || isNaN(nowMin)) return raw;
+  return dayClockMin(raw, nowMin - 720);
 }
 
 function safeTripId(raw) {
@@ -910,7 +932,7 @@ export default async function handler(req, res) {
         if (live) {
           const ekey = normName(live.name);
           const erec = state.rides[ekey] || {};
-          const ev = evaluateRideEpisode(erec, live.status, nowMin, hmToMin(it.t));
+          const ev = evaluateRideEpisode(erec, live.status, nowMin, hmToMin(it.t, nowMin));
           if (ev === 'down' && !downsAll.some(d => d.key === ekey)) {
             downsAll.push({ name: live.name, key: ekey, status: live.status });
           } else if (ev === 'up' && !backUps.some(d => d.key === ekey)) {
@@ -923,7 +945,7 @@ export default async function handler(req, res) {
         // once per ride per day -- state.rides resets daily). Runs before the OPERATING bail below.
         if (nowMin <= ROPE_DROP_END_MIN && live && DOWN_STATUSES[live.status]) {
           const dkey = normName(live.name);
-          const schedMin = hmToMin(it.t);
+          const schedMin = hmToMin(it.t, nowMin);
           const alreadyDown = (state.rides[dkey] || {}).downAlerted === true;
           if (schedMin >= 0 && schedMin <= ROPE_DROP_END_MIN && !alreadyDown && !downs.some(d => d.key === dkey)) {
             downs.push({ name: live.name, key: dkey, status: live.status });
@@ -1147,7 +1169,7 @@ export default async function handler(req, res) {
         const llDay = schedule.days[todayIdx];
         const llSettled = (state.llOrder && state.llOrder.ymd === pt.ymd && state.llOrder.status) ? state.llOrder : null;
         let firstItemMin = -1;
-        for (const it of items) { const m = hmToMin(it && it.t); if (m >= 0 && (firstItemMin < 0 || m < firstItemMin)) firstItemMin = m; }
+        for (const it of items) { const m = hmToMin(it && it.t, nowMin); if (m >= 0 && (firstItemMin < 0 || m < firstItemMin)) firstItemMin = m; }
         // Gate clock (Beau's ruling, Oct 23, 2026): the decision runs on
         // the TRIP'S park-local minutes, derived from the day's own park
         // via the static tz map. For Disneyland trips this is exactly

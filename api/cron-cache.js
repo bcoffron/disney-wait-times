@@ -1,4 +1,5 @@
 import { put, list, del } from '@vercel/blob';
+import { canonicalParkTime as normalizeParkHoursTime, parkDayMinutes } from './lib/park-hours.js';
 
 const SOURCE_AUTHORITY = `
 VERIFIED SOURCES -- use in priority order. Last 2 years only.
@@ -467,34 +468,21 @@ function isSinglePhotoUrl(u) {
 // AND the next 3 days are covered. Dropped entries are reported with
 // reasons, never silently discarded, and a rejection error carries the
 // counts, sample drops verbatim, and the raw payload head.
-function normalizeParkHoursTime(v) {
-  if (typeof v !== 'string') return null;
-  const m = v.trim().match(/^(\d{1,2}):(\d{2})\s*([AaPp][Mm])?$/);
-  if (!m) return null;
-  let hh = parseInt(m[1], 10);
-  const mm = parseInt(m[2], 10);
-  if (mm > 59) return null;
-  if (m[3]) {
-    if (hh < 1 || hh > 12) return null;
-    if (m[3].toLowerCase() === 'pm') { if (hh !== 12) hh += 12; }
-    else if (hh === 12) hh = 0;
-  } else if (hh > 23) return null;
-  return String(hh).padStart(2, '0') + ':' + m[2];
-}
+// The time parse itself lives in api/lib/park-hours.js (imported above
+// as normalizeParkHoursTime / parkDayMinutes) -- the ONE shared parse
+// every park-hours consumer uses (Claude msg 228 item 4). The shared
+// rule: a close at or before the open is after midnight (+24h), with no
+// exceptions list -- it replaces this validator's earlier bounded
+// version (00:00 -> 1440, plus past-midnight closes only up to 03:00),
+// which disagreed with the general rule for later closes. The stored
+// close stays the normalized "HH:MM" the model reported.
 function parkHoursTimeProblem(openRaw, closeRaw) {
   const o = normalizeParkHoursTime(openRaw);
   const c = normalizeParkHoursTime(closeRaw);
   if (!o) return 'open is not a recognizable time: ' + JSON.stringify(openRaw);
   if (!c) return 'close is not a recognizable time: ' + JSON.stringify(closeRaw);
-  const om = Number(o.slice(0, 2)) * 60 + Number(o.slice(3, 5));
-  let cm = Number(c.slice(0, 2)) * 60 + Number(c.slice(3, 5));
-  // A "00:00" close is end-of-day (24:00), not start-of-day; a close up to
-  // 03:00 that falls before the open is a past-midnight close (Disneyland
-  // closes at 1-2 AM on special nights) -- compare as next-day times. The
-  // stored close stays the normalized "HH:MM" the model reported.
-  if (cm === 0) cm = 1440;
-  else if (cm < om && cm <= 180) cm += 1440;
-  if (!(om < cm)) return 'open ' + o + ' is not before close ' + c;
+  const day = parkDayMinutes(openRaw, closeRaw);
+  if (!day || !(day.openMin < day.closeMin)) return 'open ' + o + ' is not before close ' + c;
   return null;
 }
 function parkHoursEntryProblem(e) {
@@ -523,7 +511,7 @@ function parkHoursAddDays(ymd, n) {
   d.setUTCDate(d.getUTCDate() + n);
   return d.toISOString().slice(0, 10);
 }
-function analyzeParkHoursMap(value) {
+export function analyzeParkHoursMap(value) {
   const out = { ok: false, map: null, total: 0, valid: 0, dropped: [], missingRequired: [] };
   if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
   const dateKeys = Object.keys(value).filter(k => /^\d{4}-\d{2}-\d{2}$/.test(k)).sort();
