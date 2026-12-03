@@ -13,8 +13,10 @@
 //
 // Every build that produces dining or character data merges this roster:
 //   - buildDiningDL        (api/cron-cache.js) -- roster venues join the
-//                            stored dining list; the shrink floor is
-//                            anchored to this roster's size.
+//                            stored dining list. (The dining shrink floor
+//                            is NOT roster-derived: Claude msg 232
+//                            decoupled it -- a fixed 25 in the builder,
+//                            checked pre-merge. See cron-cache.js.)
 //   - buildCatalogVenues   (api/cron-cache.js) -- roster pins win over
 //                            harvest classification; absent roster venues
 //                            are injected; hotel-intel entries never enter
@@ -34,7 +36,7 @@
 // otherwise the next scheduled re-check date.
 // ---------------------------------------------------------------------------
 
-export const ROSTER_VERSION = 1;
+export const ROSTER_VERSION = 2;
 
 // The exact guest-facing note a limited-time meet's card must carry
 // (Claude msg 230: "A card note wherever one is placed").
@@ -81,33 +83,37 @@ export const ROSTER_VENUES = [
 
   // -- Item-35 restore: operating venues the Nov 2, 2026 harvest dropped.
   //    park / land / reservationPolicy as last catalogued (Oct 2026 catalog).
+  //    dataAsOf marks the snapshot their details come from: when a merge
+  //    has to SUPPLY one of these (the harvest did not list it), the stored
+  //    entry is stamped stale with this date (Claude msg 232) until a
+  //    harvest or the location watch refreshes it.
   { name: 'Golden Horseshoe', park: 'DL', land: 'Frontierland',
     service: null, reservationPolicy: 'walkup', walkupEase: null,
-    scope: 'park', source: 'item35-restore' },
+    scope: 'park', dataAsOf: '2026-10-28', source: 'item35-restore' },
   { name: 'Stage Door Cafe', park: 'DL', land: 'Frontierland',
     service: null, reservationPolicy: 'never_meal', walkupEase: null,
-    scope: 'park', source: 'item35-restore' },
+    scope: 'park', dataAsOf: '2026-10-28', source: 'item35-restore' },
   { name: 'Tropical Hideaway', park: 'DL', land: 'Adventureland',
     service: null, reservationPolicy: 'never_meal', walkupEase: null,
-    scope: 'park', source: 'item35-restore' },
+    scope: 'park', dataAsOf: '2026-10-28', source: 'item35-restore' },
   { name: 'Mint Julep Bar', park: 'DL', land: 'New Orleans Square',
     service: null, reservationPolicy: 'never_meal', walkupEase: null,
-    scope: 'park', source: 'item35-restore' },
+    scope: 'park', dataAsOf: '2026-10-28', source: 'item35-restore' },
   { name: 'Fiddler, Fifer and Practical Cafe', park: 'DCA', land: 'Buena Vista Street',
     service: null, reservationPolicy: 'walkup', walkupEase: null,
-    scope: 'park', source: 'item35-restore' },
+    scope: 'park', dataAsOf: '2026-10-28', source: 'item35-restore' },
   { name: 'Shawarma Palace', park: 'DCA', land: 'Avengers Campus',
     service: null, reservationPolicy: 'never_meal', walkupEase: null,
-    scope: 'park', source: 'item35-restore' },
+    scope: 'park', dataAsOf: '2026-10-28', source: 'item35-restore' },
   { name: 'Ghirardelli Soda Fountain and Chocolate Shop', park: 'DCA', land: 'San Fransokyo Square',
     service: null, reservationPolicy: 'never_meal', walkupEase: null,
-    scope: 'park', source: 'item35-restore' },
+    scope: 'park', dataAsOf: '2026-10-28', source: 'item35-restore' },
   { name: 'Paradise Garden Grill', park: 'DCA', land: 'Paradise Gardens Park',
     service: null, reservationPolicy: 'walkup', walkupEase: null,
-    scope: 'park', source: 'item35-restore' },
+    scope: 'park', dataAsOf: '2026-10-28', source: 'item35-restore' },
   { name: 'Studio Catering Co.', park: 'DCA', land: 'Hollywood Land',
     service: null, reservationPolicy: 'walkup', walkupEase: null,
-    scope: 'park', source: 'item35-restore' },
+    scope: 'park', dataAsOf: '2026-10-28', source: 'item35-restore' },
 
   // -- Carryover: the pair the catalog builder used to hardcode as
   //    GUARANTEED injections, formalized here as roster entries.
@@ -162,19 +168,24 @@ export function rosterParkVenues() {
   return ROSTER_VENUES.filter(v => v.scope === 'park');
 }
 
-// The dining shrink floor, anchored to the roster (Claude msg 230: "Anchor
-// the shrink check to the roster's size, not to 40" -- every venue added or
-// restored must move the check, which a hard-coded constant cannot do).
-// The floor = the owned roster's size + the harvest baseline below: the
-// non-roster yield a healthy harvest carries on top of the venues we own
-// outright. The baseline is the roster-independent remainder of the item34
-// floor (30 against today's 12-venue roster: 30 - 12 = 18), recorded here
-// so the whole floor is roster-owned data: adding or restoring a roster
-// venue raises the floor one-for-one, automatically. (The truncation guard
-// -- stop_reason=max_tokens -- is a separate, stronger check, unchanged.)
-export const ROSTER_HARVEST_BASELINE = 18;
-export function rosterDiningFloor() {
-  return rosterParkVenues().length + ROSTER_HARVEST_BASELINE;
+// (Claude msg 232 removed the roster-derived dining shrink floor that
+// lived here. Msg 230 anchored the floor to the roster's size; what
+// shipped was a 12-entry overrides layer, against which a roster-count
+// floor would gut the guard, and the roster+18 repair tied the guard to
+// roster growth instead. The floor is now a FIXED 25 in cron-cache.js,
+// applied to the harvest's own count before the roster merge, and the
+// completeness guard is set-based carry-forward in the builders. This
+// module deliberately exports no floor.)
+
+// The stale marker (Claude msg 232): data carried from an older snapshot,
+// stamped with the date that data was current. The roster merges stamp it
+// on entries they supply from a dated snapshot (the item-35 nine), and
+// the builders' carry-forward stamps the SAME shape on venues carried
+// from the last good catalog, so consumers treat every not-current venue
+// uniformly: { asOf: 'YYYY-MM-DD', reason: 'roster-restore' |
+// 'carry-forward' }.
+export function staleVenueMarker(asOf, reason) {
+  return { asOf: asOf, reason: reason };
 }
 
 function rosterVenueId(name) {
@@ -199,6 +210,11 @@ export function mergeRosterIntoDiningVenues(harvested) {
     } else {
       const entry = { name: r.name, park: r.park, land: r.land, resv: r.reservationPolicy, topPick: '', kids: '' };
       if (r.name === 'Bountiful Valley Brews') entry.topPick = 'Pepperoni pizza egg rolls';
+      // A roster entry carrying a data snapshot date (the item-35 nine)
+      // enters with October data: stamp it stale until a harvest or the
+      // watch refreshes it. A harvest-listed match above takes no stamp --
+      // the harvest refreshed it.
+      if (r.dataAsOf) entry.stale = staleVenueMarker(r.dataAsOf, 'roster-restore');
       out.push(entry);
       byKey.set(k, out.length - 1);
     }
@@ -245,6 +261,7 @@ export function mergeRosterIntoCatalogVenues(venues, classify) {
         rosterPinned: true,
       };
       if (r.exclude) v.exclude = true;
+      if (r.dataAsOf) v.stale = staleVenueMarker(r.dataAsOf, 'roster-restore');
       out.push(v);
       byKey.set(k, out.length - 1);
       injected.push(r.name);

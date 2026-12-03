@@ -214,7 +214,7 @@ test('dining: a materially shrunken list is rejected as shrank', async () => {
   reset([resp([{ type: 'text', text: diningText(20) }], 'end_turn', 2)]);
   const res = await runKey('dining_intel_dl');
   assert.equal(res.statusCode, 500, JSON.stringify(res.body));
-  assert.match(JSON.stringify(res.body), /rejected: shrank \(20 venues < floor 30\)/);
+  assert.match(JSON.stringify(res.body), /rejected: shrank \(20 venues < floor 25\)/);
   assert.equal(globalThis.__blobState.blobs.has('twize/dining_intel_dl.json'), false);
 });
 
