@@ -1,5 +1,6 @@
 import { put, list, del } from '@vercel/blob';
 import { canonicalParkTime as normalizeParkHoursTime, parkDayMinutes } from './lib/park-hours.js';
+import { rosterDiningFloor, mergeRosterIntoDiningVenues, mergeRosterIntoCatalogVenues, mergeRosterIntoCharacters } from './lib/roster.js';
 
 const SOURCE_AUTHORITY = `
 VERIFIED SOURCES -- use in priority order. Last 2 years only.
@@ -1256,23 +1257,17 @@ async function buildCatalogVenues(cacheKey) {
 
   console.log('[CATALOG] buildCatalogVenues: parsed ' + venues.length + ' venues from ' + lines.length + ' lines');
 
-  // Guaranteed entries: venues that are reliably absent from dining_intel_dl
-  // (Magic Key Terrace never appears in dining coverage; Carthay Circle Lounge is frequently omitted)
-  const normVenueNames = venues.map(function(v){ return normalizeName(v.name); });
-  const GUARANTEED = [
-    { id: 'carthay_circle_lounge', name: 'Carthay Circle Lounge', park: 'DCA', land: 'Buena Vista Street',
-      service: 'lounge', reservationPolicy: 'walkup', walkupEase: 'lounge' },
-    { id: 'magic_key_terrace', name: 'Magic Key Terrace', park: 'DCA', land: 'Buena Vista Street',
-      service: 'quickservice', reservationPolicy: 'walkup', walkupEase: 'easy', exclude: true }
-  ];
-  for (const g of GUARANTEED) {
-    if (normVenueNames.indexOf(normalizeName(g.name)) === -1) {
-      venues.push(g);
-      console.log('[CATALOG] buildCatalogVenues: injected guaranteed entry: ' + g.name);
-    }
-  }
+  // Owned roster merge (api/lib/roster.js, Claude msg 230): roster pins win
+  // over harvest classification (Bountiful Valley Brews is pinned
+  // bar/lounge -- Disney lists it as quick-service), roster venues the
+  // harvest dropped are injected (the 9 item-35 venues; the old hardcoded
+  // GUARANTEED pair -- Carthay Circle Lounge, Magic Key Terrace -- are
+  // roster entries now), and hotel-intel entries never enter the catalog.
+  const rosterMerge = mergeRosterIntoCatalogVenues(venues, classifyVenue);
+  if (rosterMerge.applied.length) console.log('[CATALOG] buildCatalogVenues: roster pins applied: ' + rosterMerge.applied.join(', '));
+  if (rosterMerge.injected.length) console.log('[CATALOG] buildCatalogVenues: roster venues injected: ' + rosterMerge.injected.join(', '));
 
-  return venues;
+  return rosterMerge.venues;
 }
 
 function buildCatalogAttractions() {
@@ -1473,8 +1468,10 @@ async function buildSingleSection(cacheKey, sectionName, apiKey, opts) {
       const v = _findV(nm); if(!v) { console.log('[CATALOG] self-parse-check WARN: table venue not found in venues: ' + nm); return; }
       _spCheck(nm + '.service', v.service, 'table');
     });
-    // Lounge assertions
-    ['Lamplight Lounge','Carthay Circle Lounge',"Oga's Cantina"].forEach(function(nm){
+    // Lounge assertions (Bountiful Valley Brews: the roster pin must hold --
+    // Disney lists it as quick-service; if it ever classifies as a meal
+    // venue the build fails here, per Claude msg 230)
+    ['Lamplight Lounge','Carthay Circle Lounge',"Oga's Cantina",'Bountiful Valley Brews'].forEach(function(nm){
       const v = _findV(nm); if(!v) { console.log('[CATALOG] self-parse-check WARN: lounge not found: ' + nm); return; }
       _spCheck(nm + '.service', v.service, 'lounge');
     });
@@ -1579,11 +1576,15 @@ async function buildSingleSection(cacheKey, sectionName, apiKey, opts) {
 
 // Shrinkage floor for the dining guard below (item34): a rebuild yielding
 // fewer venues than this is a partial list, whatever its stop_reason. The
-// live catalog carries 40 venues built from this list; 30 leaves headroom
-// for genuine menu churn while catching a truncation's tail loss. The
 // reference cannot be the stored blob -- after the Nov 1, 2026 overwrite it
-// is empty and would pass anything.
-const DINING_MIN_VENUES = 30;
+// is empty and would pass anything. The floor is no longer a hard-coded
+// constant here: it is computed by the OWNED ROSTER module (Claude msg 230:
+// anchor the shrink check to the roster, not to a fixed number) as the
+// roster's size plus its recorded harvest baseline, so every venue added
+// to or restored in the roster raises the floor automatically. Today's
+// value is unchanged (30). The truncation guard (stop_reason=max_tokens
+// rejects outright) is unchanged and remains the primary tail-loss net.
+const DINING_MIN_VENUES = rosterDiningFloor();
 
 async function buildDiningDL(key, apiKey) {
   const p = LEGACY_PROMPTS['dining_intel_dl'];
@@ -1599,7 +1600,7 @@ async function buildDiningDL(key, apiKey) {
   if(!parsed){ console.error('[cache] dining_intel_dl: no parseable JSON in response. First 300 chars: '+allText.slice(0,300)); throw new Error('dining_intel_dl: model returned no parseable venue JSON'); }
   const rawVenues = (parsed && Array.isArray(parsed.venues)) ? parsed.venues : [];
   console.error('[DININGDIAG] rawVenues=' + rawVenues.length + ' parsedKeys=' + (parsed ? Object.keys(parsed).join('|') : 'none') + ' allTextLen=' + allText.length + ' parsedSample=' + JSON.stringify(parsed).slice(0,400));
-  const venues = filterDiningVenues(rawVenues);
+  const harvestedVenues = filterDiningVenues(rawVenues);
   // Validate BEFORE the put (item34): a truncated or shrunken rebuild must
   // never replace the last good blob. Truncation removes the tail, so a
   // salvaged partial list is partial by construction -- reject the
@@ -1609,9 +1610,17 @@ async function buildDiningDL(key, apiKey) {
   // never-twice dedup, dietary tags), so a partial list has no storable
   // form. The handler records the fail verdict with this error; no put runs.
   const finalStop = (lastCallDiag && lastCallDiag.stopReason) || null;
-  if (finalStop === 'max_tokens') throw new Error('dining_intel_dl rebuild rejected: truncated (stop_reason=max_tokens, venues salvaged=' + venues.length + ') -- last good blob kept');
-  if (venues.length === 0) throw new Error('dining_intel_dl rebuild rejected: empty (0 venues after filtering) -- last good blob kept');
-  if (venues.length < DINING_MIN_VENUES) throw new Error('dining_intel_dl rebuild rejected: shrank (' + venues.length + ' venues < floor ' + DINING_MIN_VENUES + ') -- last good blob kept');
+  if (finalStop === 'max_tokens') throw new Error('dining_intel_dl rebuild rejected: truncated (stop_reason=max_tokens, venues salvaged=' + harvestedVenues.length + ') -- last good blob kept');
+  if (harvestedVenues.length === 0) throw new Error('dining_intel_dl rebuild rejected: empty (0 venues after filtering) -- last good blob kept');
+  if (harvestedVenues.length < DINING_MIN_VENUES) throw new Error('dining_intel_dl rebuild rejected: shrank (' + harvestedVenues.length + ' venues < floor ' + DINING_MIN_VENUES + ') -- last good blob kept');
+  // Owned roster merge (api/lib/roster.js, Claude msg 230): roster venues
+  // join the stored list carrying the roster's park / land / resv, so a
+  // harvest can no longer drop an operating venue the roster owns (the
+  // item-35 nine) and Bountiful Valley Brews enters marked never_meal.
+  // Runs AFTER the validation above, which judges the raw harvest against
+  // the roster-anchored floor.
+  const venues = mergeRosterIntoDiningVenues(harvestedVenues);
+  if (venues.length !== harvestedVenues.length) console.log('[cache] dining_intel_dl: roster merge added ' + (venues.length - harvestedVenues.length) + ' venues (harvest ' + harvestedVenues.length + ' -> stored ' + venues.length + ')');
   const dataStr = venues.map(function(v){
     var diet = [];
     if(v.veg) diet.push('VEG:'+v.veg);
@@ -1633,7 +1642,7 @@ async function buildDiningDL(key, apiKey) {
     access:'public', addRandomSuffix:false, contentType:'application/json', allowOverwrite:true
   });
   await recordCacheVerdict({ key, via: 'legacy', outcome: 'ok', bytes: JSON.stringify(diningPayload).length, webSearchRequests: lastCallSearches(), note: 'venues=' + venues.length });
-  return { key, length: dataStr.length, venues: venues.length, stripped: rawVenues.length - venues.length };
+  return { key, length: dataStr.length, venues: venues.length, stripped: rawVenues.length - harvestedVenues.length };
 }
 
 async function buildLegacy(key, apiKey) {
@@ -1737,6 +1746,17 @@ async function buildLegacy(key, apiKey) {
       } else {
         throw new Error('character_intel rebuild rejected: no usable characters array in parsed payload (keys: ' + (value && typeof value === 'object' ? Object.keys(value).join(',') : String(value && typeof value)) + '; salvaged ' + salvaged.length + ')');
       }
+    }
+    // Owned roster merge (api/lib/roster.js, Claude msg 230): one source
+    // for characters, same as venues -- the curated roster decides which
+    // meets exist and where (Fantastic Four at Avengers Campus, not
+    // Tomorrowland; Bucky Barnes / Yelena Belova / Billie Doe exist), the
+    // model fills in times and tips. Suspended entries stay in the stored
+    // data, marked; consumers exclude them.
+    if (value && typeof value === 'object' && Array.isArray(value.characters)) {
+      const beforeCount = value.characters.length;
+      value = Object.assign({}, value, { characters: mergeRosterIntoCharacters(value.characters) });
+      console.log('[cron-cache] character_intel: roster merge ' + beforeCount + ' -> ' + value.characters.length + ' characters');
     }
   }
   if (key === 'photo_ops') {

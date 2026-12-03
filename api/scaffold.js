@@ -5,6 +5,8 @@
 // venue/note and the exact time inside a slot's window, but it may NOT add, remove,
 // reorder, or change the park of any slot. See SCAFFOLD_DESIGN.md.
 
+import { characterPlaceableOn, LIMITED_TIME_CARD_NOTE } from './lib/roster.js';
+
 const LUNCH_WINDOWS = [[660, 705], [810, 870]]; // 11:00-11:45 or 1:30-2:30
 const DINNER_WINDOWS = [[990, 1050], [1170, 1260]]; // 4:30-5:30 or 7:30-9:00
 const SNACK_PM_WINDOW = [780, 900]; // 1:00-3:00
@@ -120,7 +122,7 @@ function buildHopSkeleton(cfg) {
 
   // Character meet (must-do categories): one guaranteed meet in the start park.
   if (cfg.charMeet && sameParkName(cfg.charMeet.park, startPark)) {
-    push({ block: 'character', type: 'character', park: startPark, window: [open + 150, open + 215], role: 'character meet: ' + cfg.charMeet.name + ' at ' + (cfg.charMeet.land || '') + (cfg.charMeet.priority === 'niceToHave' ? ' -- a nice-to-have for this group; include it only if it fits naturally, never at the cost of a ride' : ' -- a must-do for this group'), meetName: cfg.charMeet.name, meetLand: cfg.charMeet.land || '', meetCategory: cfg.charMeet.category || '', meetPriority: cfg.charMeet.priority || '' });
+    push({ block: 'character', type: 'character', park: startPark, window: [open + 150, open + 215], role: 'character meet: ' + cfg.charMeet.name + ' at ' + (cfg.charMeet.land || '') + (cfg.charMeet.priority === 'niceToHave' ? ' -- a nice-to-have for this group; include it only if it fits naturally, never at the cost of a ride' : ' -- a must-do for this group') + (cfg.charMeet.limitedTime ? ' -- LIMITED TIME meet: the card note must include "' + LIMITED_TIME_CARD_NOTE + '"' : ''), meetName: cfg.charMeet.name, meetLand: cfg.charMeet.land || '', meetCategory: cfg.charMeet.category || '', meetPriority: cfg.charMeet.priority || '', meetLimitedTime: cfg.charMeet.limitedTime || null });
   }
 
   // Morning comfort stops (Beau, Oct 5, 2026: generated days had NO bathroom,
@@ -152,7 +154,7 @@ function buildHopSkeleton(cfg) {
   }
 
   if (cfg.charMeet && sameParkName(cfg.charMeet.park, toPark)) {
-    push({ block: 'character', type: 'character', park: toPark, window: [hopAt + 55, hopAt + 145], role: 'character meet: ' + cfg.charMeet.name + ' at ' + (cfg.charMeet.land || '') + (cfg.charMeet.priority === 'niceToHave' ? ' -- a nice-to-have for this group; include it only if it fits naturally, never at the cost of a ride' : ' -- a must-do for this group'), meetName: cfg.charMeet.name, meetLand: cfg.charMeet.land || '', meetCategory: cfg.charMeet.category || '', meetPriority: cfg.charMeet.priority || '' });
+    push({ block: 'character', type: 'character', park: toPark, window: [hopAt + 55, hopAt + 145], role: 'character meet: ' + cfg.charMeet.name + ' at ' + (cfg.charMeet.land || '') + (cfg.charMeet.priority === 'niceToHave' ? ' -- a nice-to-have for this group; include it only if it fits naturally, never at the cost of a ride' : ' -- a must-do for this group') + (cfg.charMeet.limitedTime ? ' -- LIMITED TIME meet: the card note must include "' + LIMITED_TIME_CARD_NOTE + '"' : ''), meetName: cfg.charMeet.name, meetLand: cfg.charMeet.land || '', meetCategory: cfg.charMeet.category || '', meetPriority: cfg.charMeet.priority || '', meetLimitedTime: cfg.charMeet.limitedTime || null });
   }
   const sWin = [Math.max(SNACK_PM_WINDOW[0], afternoonFrom), Math.min(SNACK_PM_WINDOW[1], preDinnerEnd)];
   const snackFits = (sWin[1] - sWin[0] >= 20) && afternoonFrom <= SNACK_PM_WINDOW[1];
@@ -187,7 +189,7 @@ function buildHopSkeleton(cfg) {
 
   slots.sort((a, b) => winStart(a.window) - winStart(b.window));
   slots.forEach((s, i) => { s.id = 's' + pad2(i + 1); });
-  const ordered = slots.map(s => { const o = { id: s.id, block: s.block, type: s.type, park: s.park, window: s.window, role: s.role }; if (s.meetName) { o.meetName = s.meetName; o.meetLand = s.meetLand || ''; o.meetCategory = s.meetCategory || ''; if (s.meetPriority) o.meetPriority = s.meetPriority; } if (s.breakTitle) o.breakTitle = s.breakTitle; return o; });
+  const ordered = slots.map(s => { const o = { id: s.id, block: s.block, type: s.type, park: s.park, window: s.window, role: s.role }; if (s.meetName) { o.meetName = s.meetName; o.meetLand = s.meetLand || ''; o.meetCategory = s.meetCategory || ''; if (s.meetPriority) o.meetPriority = s.meetPriority; if (s.meetLimitedTime) o.meetLimitedTime = s.meetLimitedTime; } if (s.breakTitle) o.breakTitle = s.breakTitle; return o; });
   return { day: cfg.dayNum || 1, park: startPark, toPark, hop: true, openMin: open, closeMin: returning ? cfg.hop.returnCloseMin : close, hopAtMin: hopAt, paceMinPerRide: pace, vip: false, slots: ordered };
 }
 
@@ -270,7 +272,7 @@ export function buildSkeleton(cfg) {
     }
     if (hasLL) push({ block: 'llTip', type: 'tip', park, window: [590, 620], role: 'mid-morning Lightning Lane rebook' });
     if (cfg.charMeet && sameParkName(cfg.charMeet.park, park)) {
-      push({ block: 'character', type: 'character', park, window: [openMin + 150, openMin + 215], role: 'character meet: ' + cfg.charMeet.name + ' at ' + (cfg.charMeet.land || '') + (cfg.charMeet.priority === 'niceToHave' ? ' -- a nice-to-have for this group; include it only if it fits naturally, never at the cost of a ride' : ' -- a must-do for this group'), meetName: cfg.charMeet.name, meetLand: cfg.charMeet.land || '', meetCategory: cfg.charMeet.category || '', meetPriority: cfg.charMeet.priority || '' });
+      push({ block: 'character', type: 'character', park, window: [openMin + 150, openMin + 215], role: 'character meet: ' + cfg.charMeet.name + ' at ' + (cfg.charMeet.land || '') + (cfg.charMeet.priority === 'niceToHave' ? ' -- a nice-to-have for this group; include it only if it fits naturally, never at the cost of a ride' : ' -- a must-do for this group') + (cfg.charMeet.limitedTime ? ' -- LIMITED TIME meet: the card note must include "' + LIMITED_TIME_CARD_NOTE + '"' : ''), meetName: cfg.charMeet.name, meetLand: cfg.charMeet.land || '', meetCategory: cfg.charMeet.category || '', meetPriority: cfg.charMeet.priority || '', meetLimitedTime: cfg.charMeet.limitedTime || null });
     }
     push({ block: 'snackAM', type: 'snack', park, window: [openMin + 90, openMin + 135], role: 'morning snack / coffee break -- a quick bite and drinks' });
     push({ block: 'breakAM', type: 'break', park, window: [openMin + 140, openMin + 185], role: 'restroom break -- restrooms, water refill, and a breather', breakTitle: 'Restroom Break' });
@@ -280,7 +282,7 @@ export function buildSkeleton(cfg) {
   // sort by time, then assign stable ids in time order
   slots.sort((a, b) => winStart(a.window) - winStart(b.window));
   slots.forEach((s, i) => { s.id = 's' + pad2(i + 1); });
-  const ordered = slots.map(s => { const o = { id: s.id, block: s.block, type: s.type, park: s.park, window: s.window, role: s.role }; if (s.meetName) { o.meetName = s.meetName; o.meetLand = s.meetLand || ''; o.meetCategory = s.meetCategory || ''; if (s.meetPriority) o.meetPriority = s.meetPriority; } if (s.breakTitle) o.breakTitle = s.breakTitle; return o; });
+  const ordered = slots.map(s => { const o = { id: s.id, block: s.block, type: s.type, park: s.park, window: s.window, role: s.role }; if (s.meetName) { o.meetName = s.meetName; o.meetLand = s.meetLand || ''; o.meetCategory = s.meetCategory || ''; if (s.meetPriority) o.meetPriority = s.meetPriority; if (s.meetLimitedTime) o.meetLimitedTime = s.meetLimitedTime; } if (s.breakTitle) o.breakTitle = s.breakTitle; return o; });
 
   return { day: cfg.dayNum || 1, park, openMin, closeMin, paceMinPerRide: pace, vip: isVip, slots: ordered };
 }
@@ -2952,14 +2954,23 @@ export function pickMorningRides(catalogIdx, parkName, count, opts) {
 // categories first, in one of the day's parks, preferring a category not yet
 // covered earlier in the trip, then a character not yet met. Location text is
 // mapped to a park via landToPark plus a keyword fallback for meet locations.
-export function pickCharacterMeet(characters, categories, dayParks, priorNames, landToParkFn) {
-  const pool = (Array.isArray(characters) ? characters : []).filter(c => c && c.name);
+export function pickCharacterMeet(characters, categories, dayParks, priorNames, landToParkFn, dateStr) {
+  // Owned roster gate (api/lib/roster.js, Claude msg 230): suspended meets
+  // are never placed, and a limited-time meet is placed only inside its
+  // [since, verifyBy] window for the day's date -- after verifyBy it stops
+  // until the roster entry is re-verified. dateStr is the day's date
+  // ('YYYY-MM-DD'); without one, only suspension applies.
+  const pool = (Array.isArray(characters) ? characters : []).filter(c => c && c.name && characterPlaceableOn(c, dateStr || null));
   if (!pool.length || !Array.isArray(dayParks) || !dayParks.length) return null;
   const cats = Array.isArray(categories) ? categories : [];
   const inCat = cats.length ? pool.filter(c => cats.indexOf(c.category) !== -1) : pool;
   const usable = inCat.length ? inCat : pool;
   const LAND_KEYS = [['galaxy', 'DL'], ['avengers', 'DCA'], ['cars land', 'DCA'], ['pixar pier', 'DCA'], ['toontown', 'DL'], ['main street', 'DL'], ['town square', 'DL'], ['fantasyland', 'DL'], ['grizzly', 'DCA'], ['paradise', 'DCA'], ['buena vista', 'DCA'], ['hollywood', 'DCA'], ['frontierland', 'DL'], ['adventureland', 'DL'], ['new orleans', 'DL'], ['critter', 'DL'], ['tomorrowland', 'DL'], ['star wars', 'DL'], ['marvel', 'DCA'], ['pixar', 'DCA'], ['animation', 'DCA']];
   const parkOf = (c) => {
+    // A roster-pinned entry's own park field is authoritative (the roster
+    // decides where a meet is -- e.g. Fantastic Four is a DCA meet now);
+    // unpinned entries keep the location-derived park.
+    if (c.rosterPinned && (c.park === 'DL' || c.park === 'DCA')) return c.park;
     let p = null;
     try { p = landToParkFn ? landToParkFn(c.location || '') : null; } catch (e) { p = null; }
     if (p) return p;
@@ -2990,7 +3001,7 @@ export function pickCharacterMeet(characters, categories, dayParks, priorNames, 
   const score = (c) => (coveredCats.has(c.category) ? 2 : 0);
   const pick = fresh.slice().sort((a, b) => score(a) - score(b))[0];
   const parkMatch = dayParks.find(dp => sameParkName(dp, parkOf(pick)));
-  return { name: pick.name, park: parkMatch || dayParks[0], land: pick.location || '', category: pick.category || '', wait: pick.typicalWait || 0, windows: Array.isArray(pick.typicalWindows) ? pick.typicalWindows : [] };
+  return { name: pick.name, park: parkMatch || dayParks[0], land: pick.location || '', category: pick.category || '', wait: pick.typicalWait || 0, windows: Array.isArray(pick.typicalWindows) ? pick.typicalWindows : [], limitedTime: pick.limitedTime || null };
 }
 
 // ---------------------------------------------------------------------------
@@ -4019,7 +4030,7 @@ export function deterministicBackfill(slot, ctx) {
   // are dropped by applyFills before the backfill ever sees them, so this
   // path is the must-do one; the note branches defensively anyway.)
   if (slot.type === 'character' && slot.meetName) {
-    return { t: t0, h: 'Meet ' + slot.meetName, type: 'character', n: (slot.meetLand ? 'Find them at ' + slot.meetLand + '. ' : '') + (slot.meetPriority === 'niceToHave' ? 'A character meet that fit the day.' : 'A must-do meet for this group.'), land: slot.meetLand || '' };
+    return { t: t0, h: 'Meet ' + slot.meetName, type: 'character', n: (slot.meetLand ? 'Find them at ' + slot.meetLand + '. ' : '') + (slot.meetPriority === 'niceToHave' ? 'A character meet that fit the day.' : 'A must-do meet for this group.') + (slot.meetLimitedTime ? ' ' + LIMITED_TIME_CARD_NOTE : ''), land: slot.meetLand || '' };
   }
 
   // Break slots: fixed guest-facing cards, emitted verbatim.

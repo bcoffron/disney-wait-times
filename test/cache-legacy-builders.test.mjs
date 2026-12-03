@@ -25,6 +25,7 @@ process.env.ADMIN_KEY = 'test-admin';
 process.env.ANTHROPIC_API_KEY = 'test-key';
 
 const handler = (await import('../api/cron-cache.js')).default;
+import { mergeRosterIntoDiningVenues } from '../api/lib/roster.js';
 const SRC = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'api', 'cron-cache.js'), 'utf8');
 
 // ---- fetch stub -----------------------------------------------------------
@@ -224,11 +225,15 @@ test('dining: a complete response stores at the raised ceiling', async () => {
   assert.equal(anthropicRequests[0].max_tokens, 16000);
   assert.equal(anthropicRequests[0].tools[0].max_uses, 6);
   const blob = stored('twize/dining_intel_dl.json');
-  assert.ok(blob && Array.isArray(blob.venues) && blob.venues.length === 40);
+  // Roster merge (Dec 2026, Claude msg 230): the stored list is the harvest
+  // PLUS the owned roster venues the harvest dropped, so the stored count
+  // is the merged count, not the raw harvest count of 40.
+  const expectedStored = mergeRosterIntoDiningVenues(venues(40)).length;
+  assert.ok(blob && Array.isArray(blob.venues) && blob.venues.length === expectedStored);
   const v = verdictsFor('dining_intel_dl');
   const ok = v[v.length - 1];
   assert.equal(ok.outcome, 'ok');
-  assert.equal(ok.note, 'venues=40');
+  assert.equal(ok.note, 'venues=' + expectedStored);
 });
 
 test('dining: an empty stored payload reads as NOT fresh, so a plain (non-force) run rebuilds it', async () => {
@@ -244,7 +249,8 @@ test('dining: an empty stored payload reads as NOT fresh, so a plain (non-force)
   assert.equal(res.statusCode, 200, JSON.stringify(res.body));
   assert.equal(anthropicRequests.length, 1, 'the run must actually build, not skip as fresh');
   const blob = stored('twize/dining_intel_dl.json');
-  assert.ok(blob && Array.isArray(blob.venues) && blob.venues.length === 40);
+  // Merged count (harvest + roster additions), per the roster merge above.
+  assert.ok(blob && Array.isArray(blob.venues) && blob.venues.length === mergeRosterIntoDiningVenues(venues(40)).length);
 });
 
 test('dining: a JSON answer split across a pause_turn boundary parses and stores', async () => {
@@ -267,5 +273,6 @@ test('dining: a JSON answer split across a pause_turn boundary parses and stores
   // The resume sends the paused assistant message back unchanged.
   assert.equal(anthropicRequests[1].messages[1].role, 'assistant');
   const blob = stored('twize/dining_intel_dl.json');
-  assert.ok(blob && Array.isArray(blob.venues) && blob.venues.length === 40);
+  // Merged count (harvest + roster additions), per the roster merge above.
+  assert.ok(blob && Array.isArray(blob.venues) && blob.venues.length === mergeRosterIntoDiningVenues(venues(40)).length);
 });

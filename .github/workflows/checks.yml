@@ -111,6 +111,8 @@ jobs:
         run: node --test test/cache-verdict-store.test.mjs
       - name: Park-hours midnight-close suite
         run: node --test test/park-hours-midnight.test.mjs
+      - name: Owned roster layer suite
+        run: node --test test/roster-layer.test.mjs
       - name: Trip save day-field preservation suite
         run: node --test test/trip-save-preserve.test.mjs
       - name: Client pushSchedule carry-forward suite
