@@ -38,13 +38,13 @@
 import { list, put } from '@vercel/blob';
 import { fireTripPush } from './cron-booking-alerts.js';
 import { readBlobJson as readBlobJsonShared } from './lib/blob.js';
+import { registryReadKeys } from './lib/salt-paths.js';
 // Per-role routing (PR 2): the category label flows through the shared
 // policy table; roles resolve from each code's own registry entry.
 import { buildRoleMap, shouldSend } from './lib/push-routing.js';
 import { isApnsConfigured } from './apns.js';
 
 export const PLAN_CHANGED_WINDOW_MS = 3 * 60 * 1000;
-const _AUTH_SALT = process.env.BLOB_PATH_SALT || '';
 
 // Trip-code floor (Claude msg 72): 3-40 chars. This regex used to require
 // 8-40, which silently excluded every 6-char code (BEAU01) from push.
@@ -90,7 +90,7 @@ async function readRegistry() {
 // difference between "no registry" and "empty registry" is the
 // fail-closed signal the role map is built from.
 async function readRegistryRaw() {
-  const keys = _AUTH_SALT ? ['twize/' + _AUTH_SALT + '/trip_registry.json', 'twize/trip_registry.json'] : ['twize/trip_registry.json'];
+  const keys = registryReadKeys();
   for (const key of keys) {
     const data = await readBlobJson(key);
     if (data && typeof data === 'object') return data;

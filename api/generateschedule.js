@@ -1,6 +1,7 @@
 // api/generateschedule.js
 // Routes generateFromSetup and aiChooseRides through Vercel with new two-cache section injection
 import { list } from '@vercel/blob';
+import { registryReadKeys } from './lib/salt-paths.js';
 import { normalizeCloseMin } from './lib/park-hours.js';
 import { characterCoversAnyDate, LIMITED_TIME_CARD_NOTE } from './lib/roster.js';
 
@@ -8,12 +9,11 @@ import { characterCoversAnyDate, LIMITED_TIME_CARD_NOTE } from './lib/roster.js'
 // A trip code is valid only if it was actually issued (present in the trip
 // registry) — the old shape-only check accepted any string of N+ chars.
 // Same salted-first/bare-fallback registry read as api/trip.js, 60s cache.
-const _AUTH_SALT = (process.env.BLOB_PATH_SALT || '').trim();
 let _authRegCache = null, _authRegCacheAt = 0;
 async function _readAuthRegistry() {
   try {
     if (!_authRegCache || Date.now() - _authRegCacheAt > 60000) {
-      const _keys = _AUTH_SALT ? ['twize/' + _AUTH_SALT + '/trip_registry.json', 'twize/trip_registry.json'] : ['twize/trip_registry.json'];
+      const _keys = registryReadKeys();
       for (const _k of _keys) {
         const { blobs } = await list({ prefix: _k });
         if (blobs && blobs.length) {

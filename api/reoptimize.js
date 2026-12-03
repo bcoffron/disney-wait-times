@@ -1,5 +1,6 @@
 // redeploy-touch 2026-06-14: force Vercel to rebuild this function with current CORS headers (was serving stale deploy without Access-Control-Allow-Origin)
 import { list } from '@vercel/blob';
+import { registryReadKeys, tripReadKeys } from './lib/salt-paths.js';
 // Shared anchor verify (anchor fix lane, Nov 4, 2026 -- Claude msg 205
 // section 2): verifyAnchorDay is the ONE anchor check for all three call
 // sites (post-generation, this endpoint's post-check, the /api/trip save
@@ -11,12 +12,11 @@ import { LIMITED_TIME_CARD_NOTE } from './lib/roster.js';
 // A trip code is valid only if it was actually issued (present in the trip
 // registry) — the old shape-only check accepted any string of N+ chars.
 // Same salted-first/bare-fallback registry read as api/trip.js, 60s cache.
-const _AUTH_SALT = (process.env.BLOB_PATH_SALT || '').trim();
 let _authRegCache = null, _authRegCacheAt = 0;
 async function _readAuthRegistry() {
   try {
     if (!_authRegCache || Date.now() - _authRegCacheAt > 60000) {
-      const _keys = _AUTH_SALT ? ['twize/' + _AUTH_SALT + '/trip_registry.json', 'twize/trip_registry.json'] : ['twize/trip_registry.json'];
+      const _keys = registryReadKeys();
       for (const _k of _keys) {
         const { blobs } = await list({ prefix: _k });
         if (blobs && blobs.length) {
@@ -359,7 +359,7 @@ function _anchorDayIndex(tripCfg, tripDayDate, dayLabel) {
 // key discipline as the registry read above).
 async function _readTripConfigForScope(tripId) {
       if (!tripId) return null;
-      const _keys = _AUTH_SALT ? ['twize/' + _AUTH_SALT + '/trip_' + tripId + '.json', 'twize/trip_' + tripId + '.json'] : ['twize/trip_' + tripId + '.json'];
+      const _keys = tripReadKeys(tripId);
       for (const _k of _keys) {
             try {
                   const { blobs } = await list({ prefix: _k });

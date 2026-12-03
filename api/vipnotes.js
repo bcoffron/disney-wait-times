@@ -1,17 +1,12 @@
 import Pusher from 'pusher';
 
-// Secret path-prefix hardening (mirrors api/trip.js). When BLOB_PATH_SALT
-// is set, the notes record lives behind the same unguessable path segment
-// as the trip blobs, so its fixed public URL is no longer guessable. When
-// unset, the key falls back to the bare path (current behavior -- no
-// lockout). Never log the salted key or full pathname.
-const SALT = (process.env.BLOB_PATH_SALT || '').trim();
-
-// Bare key (also used as the transition-fallback for reads).
-const BLOB_KEY = 'twize/vipnotes.json';
-
-// Salted key -- salted when SALT is set, bare otherwise.
-const notesSaltedKey = () => SALT ? ('twize/' + SALT + '/vipnotes.json') : BLOB_KEY;
+// Secret path-prefix hardening (mirrors api/trip.js): the notes record
+// lives behind the same unguessable path segment as the trip blobs, so
+// its fixed public URL is not guessable. Key construction lives in
+// api/lib/salt-paths.js: reads try the incoming salt, then the current
+// salt, then the bare path; writes go to the write salt only. Never log
+// a salted key or full pathname.
+import { notesReadKeys, notesWriteKey } from './lib/salt-paths.js';
 
 function getPusher() {
       return new Pusher({
@@ -24,11 +19,13 @@ function getPusher() {
 }
 
 async function readFromBlob() {
-      // salted-first, bare-fallback (transition-safe, same as api/trip.js)
-      const key = notesSaltedKey();
-      const record = await readFromBlobAt(key);
-      if (record || key === BLOB_KEY) return record;
-      return readFromBlobAt(BLOB_KEY);
+      // First tier holding the record wins (rotation-safe read order,
+      // same as api/trip.js).
+      for (const key of notesReadKeys()) {
+            const record = await readFromBlobAt(key);
+            if (record) return record;
+      }
+      return null;
 }
 
 async function readFromBlobAt(key) {
@@ -49,7 +46,7 @@ async function readFromBlobAt(key) {
 async function writeToBlob(data) {
       const { put } = await import('@vercel/blob');
       const payload = JSON.stringify(data);
-      await put(notesSaltedKey(), payload, {
+      await put(notesWriteKey(), payload, {
               access: 'public',
               allowOverwrite: true,
               addRandomSuffix: false,
