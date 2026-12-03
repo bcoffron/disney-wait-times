@@ -11,11 +11,63 @@ const DYNAMIC_SECTIONS = [
   'CURRENT_CLOSURES', 'CLOSURES', 'SPECIAL_EVENTS', 'CURRENT_LL_PRICING', 'TRIP_CONTEXT'
 ];
 
+// Verdict records live as write-once blobs under twize/verdicts/
+// (Dec 2026; Claude msg 228 item 2). Listing the store needs the server
+// token, so readers without it (the daily watchdog) read records through
+// this endpoint's verdicts mode below: it returns the parsed RECORDS
+// ONLY -- never pathnames, never an open listing (the Nov 27, 2026
+// debug-listing rule: a listing endpoint has no product purpose).
+async function listAllBlobs(prefix) {
+  const out = [];
+  let cursor;
+  do {
+    const page = await list(cursor ? { prefix, cursor } : { prefix });
+    if (page && Array.isArray(page.blobs)) out.push(...page.blobs);
+    cursor = page && page.cursor ? page.cursor : undefined;
+  } while (cursor);
+  return out;
+}
+
+async function verdictRecords(req, res) {
+  let days = parseInt((req.query && req.query.days) || '2', 10);
+  if (!Number.isFinite(days) || days < 1) days = 2;
+  if (days > 7) days = 7;
+  const legFilter = (req.query && typeof req.query.leg === 'string') ? req.query.leg : null;
+  const records = [];
+  try {
+    for (let d = 0; d < days; d++) {
+      const date = new Date(Date.now() - d * 86400000).toISOString().slice(0, 10);
+      const blobs = await listAllBlobs('twize/verdicts/' + date + '/');
+      for (const b of blobs) {
+        const parts = String(b.pathname || '').split('/');
+        // twize/verdicts/<date>/<leg>/<runId>/<seq>-<kind>.json
+        if (parts.length !== 6) continue;
+        if (legFilter && parts[3] !== legFilter) continue;
+        try {
+          const rec = await (await fetch(b.downloadUrl || b.url)).json();
+          if (rec && typeof rec === 'object') records.push(rec);
+        } catch (e) { /* skip an unreadable record */ }
+      }
+    }
+  } catch (e) {
+    console.error('[cache-health] verdicts error:', e.message);
+    return res.status(200).json({ verdicts: [], days, error: e.message, checkedAt: new Date().toISOString() });
+  }
+  records.sort((a, b) => ((a.ts || '') < (b.ts || '') ? -1 : (a.ts || '') > (b.ts || '') ? 1 : 0));
+  const capped = records.slice(-1000);
+  console.log('[cache-health] verdicts mode: ' + capped.length + ' records over ' + days + ' day(s)');
+  return res.status(200).json({ verdicts: capped, days, checkedAt: new Date().toISOString() });
+}
+
 async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   if (req.method === 'OPTIONS') return res.status(200).end();
+
+  if (req.query && (req.query.verdicts === '1' || req.query.mode === 'verdicts')) {
+    return verdictRecords(req, res);
+  }
 
   const report = {
     stable: { found: false, sectionsPresent: [], sectionsMissing: [], totalSections: 0 },
