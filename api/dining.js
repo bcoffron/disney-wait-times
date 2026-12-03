@@ -1,17 +1,17 @@
 // api/dining.js
 // Routes fetchDiningRecs through Vercel with dining_intel_dl cache (falls back to legacy dining_intel during transition)
 import { list } from '@vercel/blob';
+import { registryReadKeys } from './lib/salt-paths.js';
 
 // --- Registry-backed trip-code validation (Oct 2026 lockdown) ---
 // A trip code is valid only if it was actually issued (present in the trip
 // registry) — the old shape-only check accepted any string of N+ chars.
 // Same salted-first/bare-fallback registry read as api/trip.js, 60s cache.
-const _AUTH_SALT = (process.env.BLOB_PATH_SALT || '').trim();
 let _authRegCache = null, _authRegCacheAt = 0;
 async function _readAuthRegistry() {
   try {
     if (!_authRegCache || Date.now() - _authRegCacheAt > 60000) {
-      const _keys = _AUTH_SALT ? ['twize/' + _AUTH_SALT + '/trip_registry.json', 'twize/trip_registry.json'] : ['twize/trip_registry.json'];
+      const _keys = registryReadKeys();
       for (const _k of _keys) {
         const { blobs } = await list({ prefix: _k });
         if (blobs && blobs.length) {

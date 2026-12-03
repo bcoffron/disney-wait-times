@@ -34,14 +34,12 @@
 import { readBlobJson } from './blob.js';
 
 // Registry path-prefix hardening -- identical discipline to
-// cron-push-monitor / cron-booking-alerts / plan-changed: when
-// BLOB_PATH_SALT is set, the registry lives behind an unguessable path
-// segment; reads are salted-first with a bare-key fallback. Never log
-// the salted key.
-const SALT = (process.env.BLOB_PATH_SALT || '').trim();
-const registryKeys = () => SALT
-  ? ['twize/' + SALT + '/trip_registry.json', 'twize/trip_registry.json']
-  : ['twize/trip_registry.json'];
+// cron-push-monitor / cron-booking-alerts / plan-changed: the registry
+// lives behind an unguessable path segment, and the read keys come from
+// the one shared home (api/lib/salt-paths.js): incoming salt, current
+// salt, then the bare key. Never log a salted key.
+import { registryReadKeys } from './salt-paths.js';
+const registryKeys = registryReadKeys;
 
 // ---------------------------------------------------------------------------
 // Category table. audience: who may receive the category at all.

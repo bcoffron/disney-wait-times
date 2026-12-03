@@ -57,15 +57,12 @@ import { buildRoleMap, shouldSend } from './lib/push-routing.js';
 // Disneyland dining reservations open 60 days before the dining date.
 export const BOOKING_WINDOW_DAYS = 60;
 
-// Secret path-prefix hardening -- identical to cron-push-monitor. When
-// BLOB_PATH_SALT is set, the registry and per-trip blobs live behind an
-// unguessable path segment. Reads are salted-first with a bare-key fallback.
-// Subs, devices and state keys are NOT salted. Never log the salted key.
-const SALT = (process.env.BLOB_PATH_SALT || '').trim();
-const registryBareKey = () => 'twize/trip_registry.json';
-const tripBareKey = (tripId) => 'twize/trip_' + tripId + '.json';
-const registrySaltedKey = () => SALT ? ('twize/' + SALT + '/trip_registry.json') : 'twize/trip_registry.json';
-const tripSaltedKey = (tripId) => SALT ? ('twize/' + SALT + '/trip_' + tripId + '.json') : ('twize/trip_' + tripId + '.json');
+// Secret path-prefix hardening -- identical to cron-push-monitor: the
+// registry and per-trip blobs live behind an unguessable path segment,
+// and read keys come from the one shared home (api/lib/salt-paths.js):
+// incoming salt, current salt, then the bare key. Subs, devices and
+// state keys are NOT salted. Never log a salted key.
+import { registryReadKeys, tripReadKeys } from './lib/salt-paths.js';
 const bookingStateKey = (tripCode) => 'twize/booking-alert-state/' + tripCode + '.json';
 
 // ---- name -> booking link map -------------------------------------------
@@ -457,17 +454,18 @@ async function readJsonBlobMeta(key) {
   }
 }
 
-async function readSaltedDualBlob(saltedKey, bareKey) {
+async function readSaltedDualBlob(keys) {
   try {
     const { list } = await import('@vercel/blob');
-    let { blobs } = await list({ prefix: saltedKey });
-    if (!blobs || blobs.length === 0) {
-      ({ blobs } = await list({ prefix: bareKey }));
+    for (const key of keys) {
+      const { blobs } = await list({ prefix: key });
+      if (blobs && blobs.length) {
+        const resp = await fetch(blobs[0].url + '?t=' + Date.now(), { cache: 'no-store' });
+        if (!resp.ok) return null;
+        return await resp.json();
+      }
     }
-    if (!blobs || blobs.length === 0) return null;
-    const resp = await fetch(blobs[0].url + '?t=' + Date.now(), { cache: 'no-store' });
-    if (!resp.ok) return null;
-    return await resp.json();
+    return null;
   } catch (e) {
     console.error('[booking-alerts] salted read error', e.message);
     return null;
@@ -681,7 +679,7 @@ export default async function handler(req, res) {
     // ---- 2. registry: code -> tripId (salted-first, bare-fallback) ----
     // The run's ONE registry read also builds the role map (routing
     // PR 2): each code's role resolves from its own registry entry.
-    const registryRaw = await readSaltedDualBlob(registrySaltedKey(), registryBareKey());
+    const registryRaw = await readSaltedDualBlob(registryReadKeys());
     const registry = registryRaw || {};
     const roleMap = buildRoleMap(registryRaw);
     if (!roleMap.ok) console.error('[booking-alerts] ROLE MAP UNAVAILABLE (registry read failed) -- actionable pushes suppressed this run');
@@ -699,7 +697,7 @@ export default async function handler(req, res) {
       const role = (roleMap.byCode[code] && roleMap.byCode[code].role) || null;
       if (role === null) console.warn('[booking-alerts] role unresolved for code ' + code + ' -- actionable suppressed (awareness only)');
 
-      const tripData = await readSaltedDualBlob(tripSaltedKey(tripId), tripBareKey(tripId));
+      const tripData = await readSaltedDualBlob(tripReadKeys(tripId));
       const cfg = tripData && tripData.tripConfig;
       if (!cfg) { summary.push({ code, skip: 'no tripConfig' }); continue; }
 

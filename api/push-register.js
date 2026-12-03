@@ -17,6 +17,7 @@
 // Response: { ok: true, count } -- count of devices now stored for the trip.
 
 import { list } from '@vercel/blob';
+import { registryReadKeys } from './lib/salt-paths.js';
 
 const MAX_BODY = 16 * 1024; // a registration is tiny
 export const MAX_DEVICES_PER_TRIP = 20;
@@ -54,13 +55,12 @@ export function capDevicesPerPlatform(devices) {
 
 // ---- Registry-backed trip-code validation (same pattern as
 // api/generateschedule.js: salted-first / bare-fallback read, 60s cache) ----
-const _AUTH_SALT = (process.env.BLOB_PATH_SALT || '').trim();
 let _authRegCache = null, _authRegCacheAt = 0;
 async function _isRegisteredTripCode(code) {
   if (!code || typeof code !== 'string') return false;
   try {
     if (!_authRegCache || Date.now() - _authRegCacheAt > 60000) {
-      const _keys = _AUTH_SALT ? ['twize/' + _AUTH_SALT + '/trip_registry.json', 'twize/trip_registry.json'] : ['twize/trip_registry.json'];
+      const _keys = registryReadKeys();
       for (const _k of _keys) {
         const { blobs } = await list({ prefix: _k });
         if (blobs && blobs.length) {

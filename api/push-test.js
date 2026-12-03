@@ -52,6 +52,7 @@
 //   (a boolean for that token only; no other device data is exposed).
 
 import { list } from '@vercel/blob';
+import { registryReadKeys, tripReadKeys } from './lib/salt-paths.js';
 import { fireTripPush, safeTripCode } from './cron-booking-alerts.js';
 
 export { safeTripCode };
@@ -75,12 +76,11 @@ export function pruneCapSends(sends, nowMs) {
 // salted-first / bare-fallback registry read, 60s cache; role resolved
 // SERVER-SIDE from the registry entry -- the presented code is only the
 // lookup key, its suffix is never parsed, client-sent role never read.
-const _AUTH_SALT = (process.env.BLOB_PATH_SALT || '').trim();
 let _authRegCache = null, _authRegCacheAt = 0;
 async function _readAuthRegistry() {
   try {
     if (!_authRegCache || Date.now() - _authRegCacheAt > 60000) {
-      const _keys = _AUTH_SALT ? ['twize/' + _AUTH_SALT + '/trip_registry.json', 'twize/trip_registry.json'] : ['twize/trip_registry.json'];
+      const _keys = registryReadKeys();
       for (const _k of _keys) {
         const { blobs } = await list({ prefix: _k });
         if (blobs && blobs.length) {
@@ -111,9 +111,6 @@ function _isLeaderSession(s) {
 }
 
 // ---- blob helpers (same shapes as cron-booking-alerts.js) ----------------
-const SALT = (process.env.BLOB_PATH_SALT || '').trim();
-const tripBareKey = (tripId) => 'twize/trip_' + tripId + '.json';
-const tripSaltedKey = (tripId) => SALT ? ('twize/' + SALT + '/trip_' + tripId + '.json') : ('twize/trip_' + tripId + '.json');
 async function readJsonBlob(key) {
   try {
     const { list } = await import('@vercel/blob');
@@ -127,17 +124,18 @@ async function readJsonBlob(key) {
     return null;
   }
 }
-async function readSaltedDualBlob(saltedKey, bareKey) {
+async function readSaltedDualBlob(keys) {
   try {
     const { list } = await import('@vercel/blob');
-    let { blobs } = await list({ prefix: saltedKey });
-    if (!blobs || blobs.length === 0) {
-      ({ blobs } = await list({ prefix: bareKey }));
+    for (const key of keys) {
+      const { blobs } = await list({ prefix: key });
+      if (blobs && blobs.length) {
+        const resp = await fetch(blobs[0].url + '?t=' + Date.now(), { cache: 'no-store' });
+        if (!resp.ok) return null;
+        return await resp.json();
+      }
     }
-    if (!blobs || blobs.length === 0) return null;
-    const resp = await fetch(blobs[0].url + '?t=' + Date.now(), { cache: 'no-store' });
-    if (!resp.ok) return null;
-    return await resp.json();
+    return null;
   } catch (e) {
     console.error('[push-test] salted read error', e.message);
     return null;
@@ -212,7 +210,7 @@ async function tokenRegisteredForTrip(codes, token) {
 // budget (body <= 100 chars; push-copy audit, Oct 22, 2026).
 async function tripDisplayName(session, presentedCode) {
   try {
-    const td = await readSaltedDualBlob(tripSaltedKey(session.tripId), tripBareKey(session.tripId));
+    const td = await readSaltedDualBlob(tripReadKeys(session.tripId));
     const name = (td && td.tripConfig && typeof td.tripConfig.tripName === 'string') ? td.tripConfig.tripName.trim() : '';
     if (name) return name.slice(0, 44);
   } catch (e) { /* fall through to the code */ }

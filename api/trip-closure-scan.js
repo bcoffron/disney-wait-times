@@ -18,9 +18,7 @@ const DYNAMIC_PREFIX = 'twize/park_intel_dl_dynamic.json';
 const STABLE_PREFIX = 'twize/park_intel_dl_stable.json';
 const STATE_KEY = 'twize/closure_scan_state.json';
 const REPORT_KEY = 'twize/closure_scan_report.json';
-const SALT = (process.env.BLOB_PATH_SALT || '').trim();
-const tripKey = (id) => SALT ? ('twize/' + SALT + '/trip_' + id + '.json') : ('twize/trip_' + id + '.json');
-const registryKey = () => SALT ? ('twize/' + SALT + '/trip_registry.json') : 'twize/trip_registry.json';
+import { registryReadKeys, tripReadKeys } from './lib/salt-paths.js';
 
 // ---------------------------------------------------------------------------
 // (Pure diff helpers live in scaffold.js: closureKey, diffClosureLists, alertIdFor.)
@@ -46,9 +44,10 @@ async function readFirstJson(prefix) {
 }
 
 async function readTripBlob(id) {
-  const d = await readFirstJson(tripKey(id));
-  if (d) return d;
-  if (SALT) return readFirstJson('twize/trip_' + id + '.json'); // bare fallback
+  for (const key of tripReadKeys(id)) {
+    const d = await readFirstJson(key);
+    if (d) return d;
+  }
   return null;
 }
 
@@ -132,8 +131,11 @@ export default async function handler(req, res) {
       const catList = Object.values(buildCatalogIndex(catSections.CATALOG));
       const venues = parseCatalogVenues(catSections.CATALOG);
 
-      let registry = await readFirstJson(registryKey());
-      if (!registry && SALT) registry = await readFirstJson('twize/trip_registry.json');
+      let registry = null;
+      for (const key of registryReadKeys()) {
+        registry = await readFirstJson(key);
+        if (registry) break;
+      }
       const ids = Object.keys(registry || {});
       for (const id of ids) {
         let trip;

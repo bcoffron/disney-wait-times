@@ -30,19 +30,12 @@ import { buildRoleMap, variantFor } from './lib/push-routing.js';
 // are read on the park-day clock through dayClockMin (see hmToMin).
 import { dayClockMin } from './lib/park-hours.js';
 
-// Secret path-prefix hardening. When BLOB_PATH_SALT is set, the registry and
-// per-trip blobs live behind an unguessable path segment. Reads are salted-first
-// with a bare-key fallback for migration. Subs and wait-state keys are NOT salted.
-// Never log the salted key or full pathname.
-const SALT = (process.env.BLOB_PATH_SALT || '').trim();
-
-// Bare keys (also used as the transition-fallback for reads).
-const registryBareKey = () => 'twize/trip_registry.json';
-const tripBareKey = (tripId) => 'twize/trip_' + tripId + '.json';
-
-// Salted keys -- salted when SALT is set, bare otherwise.
-const registrySaltedKey = () => SALT ? ('twize/' + SALT + '/trip_registry.json') : 'twize/trip_registry.json';
-const tripSaltedKey = (tripId) => SALT ? ('twize/' + SALT + '/trip_' + tripId + '.json') : ('twize/trip_' + tripId + '.json');
+// Secret path-prefix hardening: the registry and per-trip blobs live
+// behind an unguessable path segment. Read keys come from the one
+// shared home (api/lib/salt-paths.js): incoming salt, current salt,
+// then the bare key. Subs and wait-state keys are NOT salted. Never
+// log a salted key or full pathname.
+import { registryReadKeys, tripReadKeys } from './lib/salt-paths.js';
 
 // ThemeParks.wiki entity ids -- identical to api/waittimes.js
 const DL_ID = '7340550b-c14d-4def-80bb-acdb51d49a66';
@@ -605,19 +598,20 @@ async function readJsonBlobMeta(key) {
   }
 }
 
-// Salted-dual read for the registry/trip blobs only: try the salted key first,
-// fall back to the bare key (transition-safe). Do not log the pathname.
-async function readSaltedDualBlob(saltedKey, bareKey) {
+// Salted-tier read for the registry/trip blobs only: try each read
+// key in the shared order (transition-safe). Do not log the pathname.
+async function readSaltedDualBlob(keys) {
   try {
     const { list } = await import('@vercel/blob');
-    let { blobs } = await list({ prefix: saltedKey });
-    if (!blobs || blobs.length === 0) {
-      ({ blobs } = await list({ prefix: bareKey }));
+    for (const key of keys) {
+      const { blobs } = await list({ prefix: key });
+      if (blobs && blobs.length) {
+        const resp = await fetch(blobs[0].url + '?t=' + Date.now(), { cache: 'no-store' });
+        if (!resp.ok) return null;
+        return await resp.json();
+      }
     }
-    if (!blobs || blobs.length === 0) return null;
-    const resp = await fetch(blobs[0].url + '?t=' + Date.now(), { cache: 'no-store' });
-    if (!resp.ok) return null;
-    return await resp.json();
+    return null;
   } catch (e) {
     console.error('[push-monitor] salted read error', e.message);
     return null;
@@ -789,7 +783,7 @@ export default async function handler(req, res) {
     // ---- 2. registry: code -> tripId (salted-first, bare-fallback) ----
     // The run's ONE registry read also builds the role map (routing
     // PR 2): each code's role resolves from its own registry entry.
-    const registryRaw = await readSaltedDualBlob(registrySaltedKey(), registryBareKey());
+    const registryRaw = await readSaltedDualBlob(registryReadKeys());
     const registry = registryRaw || {};
     const roleMap = buildRoleMap(registryRaw);
     if (!roleMap.ok) console.error('[push-monitor] ROLE MAP UNAVAILABLE (registry read failed) -- actionable pushes suppressed this run');
@@ -834,7 +828,7 @@ export default async function handler(req, res) {
     }
     for (const [tripId, codes] of tripGroups) {
 
-      const tripData = await readSaltedDualBlob(tripSaltedKey(tripId), tripBareKey(tripId));
+      const tripData = await readSaltedDualBlob(tripReadKeys(tripId));
       const cfg = tripData && tripData.tripConfig;
       const schedule = cfg && cfg.schedule;
       if (!schedule || !Array.isArray(schedule.days)) { for (const c of codes) summary.push({ code: c, skip: 'no schedule' }); continue; }

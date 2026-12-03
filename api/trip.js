@@ -15,31 +15,26 @@ import { notePlanChange, diffScheduleDays, safeDeviceToken } from './plan-change
 // render any the native shell never handed to its push listener.
 import { readEpisodesForPoll, readBookingDone, bookingEpisodesForGuest, guestCoordinationBody, deviceEvidenceHash } from './push-episodes.js';
 
-// Secret path-prefix hardening. When BLOB_PATH_SALT is set, the registry and
-// per-trip blobs live behind an unguessable path segment so their fixed public
-// URLs are no longer guessable. When unset, keys fall back to the bare paths
-// (current behavior -- no lockout). Never log the salted key or full pathname.
-const SALT = (process.env.BLOB_PATH_SALT || '').trim();
-
-// Bare keys (also used as the transition-fallback for reads).
-const REGISTRY_KEY = 'twize/trip_registry.json';
-const tripBareKey = (tripId) => 'twize/trip_' + tripId + '.json';
-
-// Salted keys -- salted when SALT is set, bare otherwise.
-const registrySaltedKey = () => SALT ? ('twize/' + SALT + '/trip_registry.json') : 'twize/trip_registry.json';
-const tripSaltedKey = (tripId) => SALT ? ('twize/' + SALT + '/trip_' + tripId + '.json') : ('twize/trip_' + tripId + '.json');
+// Secret path-prefix hardening: the registry and per-trip blobs live
+// behind an unguessable path segment so their fixed public URLs are no
+// longer guessable. All salted key construction lives in
+// api/lib/salt-paths.js (one home): reads try the incoming salt, then
+// the current salt, then the bare path; writes go to the write salt
+// only. Never log a salted key or full pathname.
+import { registryReadKeys, registryWriteKey, tripReadKeys, tripWriteKey, draftReadPrefixes, draftWriteKey } from './lib/salt-paths.js';
 
 async function readRegistry() {
   try {
-    // salted-first, bare-fallback (transition-safe)
-    let { blobs } = await list({ prefix: registrySaltedKey() });
-    if (!blobs || blobs.length === 0) {
-      ({ blobs } = await list({ prefix: REGISTRY_KEY }));
+    // First tier with any blob wins (rotation-safe read order).
+    for (const key of registryReadKeys()) {
+      const { blobs } = await list({ prefix: key });
+      if (blobs && blobs.length) {
+        const resp = await fetch(blobs[0].url);
+        if (!resp.ok) return {};
+        return await resp.json();
+      }
     }
-    if (!blobs || blobs.length === 0) return {};
-    const resp = await fetch(blobs[0].url);
-    if (!resp.ok) return {};
-    return await resp.json();
+    return {};
   } catch (e) {
     console.error('trip registry read error', e.message);
     return {};
@@ -47,7 +42,7 @@ async function readRegistry() {
 }
 
 async function writeRegistry(data) {
-  await put(registrySaltedKey(), JSON.stringify(data), {
+  await put(registryWriteKey(), JSON.stringify(data), {
     access: 'public',
     allowOverwrite: true,
     addRandomSuffix: false,
@@ -133,21 +128,22 @@ function sanitizeJson(text) {
 
 async function readTripBlob(tripId) {
   try {
-    // salted-first, bare-fallback (transition-safe)
-    let { blobs } = await list({ prefix: tripSaltedKey(tripId) });
-    if (!blobs || blobs.length === 0) {
-      ({ blobs } = await list({ prefix: tripBareKey(tripId) }));
+    // First tier with any blob wins (rotation-safe read order).
+    for (const key of tripReadKeys(tripId)) {
+      const { blobs } = await list({ prefix: key });
+      if (blobs && blobs.length) {
+        const resp = await fetch(blobs[0].url + '?t=' + Date.now());
+        if (!resp.ok) return null;
+        const rawText = await resp.text();
+        return JSON.parse(sanitizeJson(rawText));
+      }
     }
-    if (!blobs || blobs.length === 0) return null;
-    const resp = await fetch(blobs[0].url + '?t=' + Date.now());
-    if (!resp.ok) return null;
-    const rawText = await resp.text();
-    return JSON.parse(sanitizeJson(rawText));
+    return null;
   } catch (e) { return null; }
 }
 
 async function writeTripBlob(tripId, tripData) {
-  await put(tripSaltedKey(tripId), JSON.stringify(tripData), {
+  await put(tripWriteKey(tripId), JSON.stringify(tripData), {
     access: 'public',
     allowOverwrite: true,
     addRandomSuffix: false,
@@ -163,14 +159,11 @@ async function writeTripBlob(tripId, tripData) {
 // above. Draft keys are salted exactly like the trip keys (Nov 12, 2026):
 // the blob store is public, so a bare code-derived pathname is itself an
 // access path -- the registry check gates the API route only, never a
-// direct blob fetch. Writes go to the salted key when the salt is set;
-// reads try the salted prefix first, then the bare prefix (transition
-// fallback, same pattern as the trip reads above).
+// direct blob fetch. Writes go to the write salt's prefix; reads try
+// each salt tier's prefix in the shared read order, then the bare
+// prefix (same pattern as the trip reads above).
 const DRAFT_PREFIX = 'twize/onboarding-drafts/';
-const draftBareKey = (code) => DRAFT_PREFIX + code + '.json';
-const draftSaltedPrefix = () => SALT ? ('twize/' + SALT + '/onboarding-drafts/') : DRAFT_PREFIX;
-const draftSaltedKey = (code) => draftSaltedPrefix() + code + '.json';
-const draftKey = draftSaltedKey;
+const draftKey = draftWriteKey;
 
 // Log-safe rendering of a trip code for [trip-draft] lines: the code
 // alphabet only, length-capped -- a hostile code string must never
@@ -196,10 +189,13 @@ async function writeDraftBlob(code, payload) {
 // and take the newest by upload time.
 async function readDraftBlob(code) {
   try {
-    // salted-first, bare-fallback (transition-safe, same as readTripBlob)
-    let found = await readDraftBlobAt(draftSaltedPrefix(), code);
-    if (!found) found = await readDraftBlobAt(DRAFT_PREFIX, code);
-    return found;
+    // First tier holding the draft wins (rotation-safe read order,
+    // same as readTripBlob).
+    for (const prefix of draftReadPrefixes()) {
+      const found = await readDraftBlobAt(prefix, code);
+      if (found) return found;
+    }
+    return null;
   } catch (e) {
     // Fail-soft for the reader (a draft read failure reads as "no
     // draft" and must never break onboarding resume) -- but LOUD: a
@@ -971,11 +967,10 @@ export default async function handler(req, res) {
           if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(body.tripId)) {
             return res.status(400).json({ error: 'Invalid tripId' });
           }
-          // The salted key (when a salt is set) plus the legacy bare key,
-          // always: a trip's blob may live under either across the salt
-          // transition, and the resolution must not depend on the salt
-          // staying set.
-          familyKeys = [...new Set([tripSaltedKey(body.tripId), tripBareKey(body.tripId)])];
+          // The write key plus every read tier's key, always: a trip's
+          // blob may live under any of them across a salt rotation, and
+          // the resolution must not depend on a salt staying set.
+          familyKeys = [...new Set([tripWriteKey(body.tripId), ...tripReadKeys(body.tripId)])];
           targetLabel = 'trip:' + body.tripId;
         } else if (body.target === 'current_schedule') {
           familyKeys = ['twize/current_schedule.json']; // schedule.js SCHEDULE_BLOB_KEY

@@ -23,6 +23,7 @@
 // schedule blob, the episodes record, the registry, or marker state.
 
 import { list } from '@vercel/blob';
+import { registryReadKeys } from './lib/salt-paths.js';
 import { safeTripCode } from './cron-booking-alerts.js';
 import { markBookingDone, readBookingDone, safeBookingEpisodeId } from './push-episodes.js';
 
@@ -32,12 +33,11 @@ export { safeTripCode };
 // Identical shape to api/map-diagnostics.js: salted-first / bare-fallback
 // registry read, 60s cache; role resolved SERVER-SIDE from the registry
 // entry -- the presented code is only the lookup key.
-const _AUTH_SALT = (process.env.BLOB_PATH_SALT || '').trim();
 let _authRegCache = null, _authRegCacheAt = 0;
 async function _readAuthRegistry() {
   try {
     if (!_authRegCache || Date.now() - _authRegCacheAt > 60000) {
-      const _keys = _AUTH_SALT ? ['twize/' + _AUTH_SALT + '/trip_registry.json', 'twize/trip_registry.json'] : ['twize/trip_registry.json'];
+      const _keys = registryReadKeys();
       for (const _k of _keys) {
         const { blobs } = await list({ prefix: _k });
         if (blobs && blobs.length) {
