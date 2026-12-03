@@ -9,9 +9,10 @@
 //    within +/-20% of the key's window
 //  - CATALOG writes a verdict carrying attraction/venue counts, and its
 //    meta records the counts instead of a text length of 0
-//  - verdict appends chain on this invocation's own last write, so the
-//    store's read-after-write lag cannot drop a verdict (the Nov 2
-//    fanout lost CATALOG's verdict exactly that way)
+//  - verdicts are write-once records under twize/verdicts/ (Dec 2026
+//    store rework): one record per section per run, so no append chain
+//    exists for the store's read-after-write lag to break (the old
+//    single-file record lost verdicts on Nov 13, 23 and 26->27)
 //  - output_tokens recorded on ok verdicts
 //  - vercel.json: stable fanout daily, dynamic still weekly
 //
@@ -37,7 +38,6 @@ const VERCEL = JSON.parse(fs.readFileSync(path.resolve(HERE, '..', 'vercel.json'
 // ---- fetch stub -----------------------------------------------------------
 let anthropicScript = [];
 let anthropicRequests = [];
-let frozenVerdictsBody = null; // lag simulation: verdict reads serve this
 
 globalThis.fetch = async function (url, opts) {
   const u = String(url);
@@ -49,9 +49,6 @@ globalThis.fetch = async function (url, opts) {
   }
   if (u.startsWith('https://blob.test/')) {
     const p = u.slice('https://blob.test/'.length);
-    if (p === 'twize/cache_verdicts.json' && frozenVerdictsBody != null) {
-      return { status: 200, json: async () => JSON.parse(frozenVerdictsBody), text: async () => frozenVerdictsBody };
-    }
     const entry = globalThis.__blobState && globalThis.__blobState.blobs.get(p);
     const body = entry && entry.body != null ? entry.body : (entry && entry.json != null ? JSON.stringify(entry.json) : '{}');
     return { status: 200, json: async () => JSON.parse(body), text: async () => body };
@@ -125,7 +122,7 @@ test('vercel.json: stable fanout every other day, dynamic unchanged', () => {
   assert.equal(byPath['/api/cron-cache?key=park_intel_dl_dynamic'], '0 4 * * 1');
 });
 
-test('fanout: back-off order, staggered expiry, CATALOG verdict+counts, lag-chained verdicts, output_tokens', async () => {
+test('fanout: back-off order, staggered expiry, CATALOG verdict+counts, write-once verdict records, output_tokens', async () => {
   globalThis.__blobState = { blobs: new Map(), delCalls: [] };
   anthropicRequests = [];
   anthropicScript = Array.from({ length: 13 }, textResp);
@@ -150,16 +147,20 @@ test('fanout: back-off order, staggered expiry, CATALOG verdict+counts, lag-chai
   const lines = venues.map((v) => v.name + ' [DL, Some Land] RESV=walkup').join('\n');
   seed('twize/dining_intel_dl.json', { venues, data: lines, storedAt: '2026-11-01T17:03:44.000Z' });
 
+  // Back-off history as write-once verdict records (the store the
+  // Dec 2026 rework reads; the frozen cache_verdicts.json is not seeded
+  // and must not be consulted).
   const seedVerdicts = [
     { ts: '2026-11-02T03:01:12.011Z', key: 'park_intel_dl_stable', section: 'LAND_MAP', via: 'fanout', outcome: 'ok' },
     ...FAILED_LAST.map((s, i) => ({ ts: '2026-11-02T03:0' + (2 + i) + ':00.000Z', key: 'park_intel_dl_stable', section: s, via: 'fanout', outcome: 'fail', error: 'Response too short: 0 chars (stop_reason=max_tokens)' })),
   ];
-  seed('twize/cache_verdicts.json', seedVerdicts);
-  frozenVerdictsBody = JSON.stringify(seedVerdicts); // reads lag a full run behind
+  seedVerdicts.forEach((r, i) => {
+    seed('twize/verdicts/2026-11-02/park_intel_dl_stable/seed-run/' + String(i).padStart(3, '0') + '-section-' + r.section + '.json',
+      { type: 'verdict', runId: 'seed-run', leg: 'park_intel_dl_stable', mode: 'primary', catchUp: false, ...r });
+  });
 
   const res = mockRes();
   await handler({ method: 'GET', headers: { authorization: 'Bearer test-secret-x' }, query: { key: 'park_intel_dl_stable' } }, res);
-  frozenVerdictsBody = null;
 
   assert.equal(res.statusCode, 200, JSON.stringify(res.body));
   assert.equal(res.body.fanout.failed, 0, JSON.stringify(res.body.fanout.errors));
@@ -198,10 +199,16 @@ test('fanout: back-off order, staggered expiry, CATALOG verdict+counts, lag-chai
   assert.ok(blob.section_meta.CATALOG.venues > 0, 'CATALOG venues counted');
   assert.ok(blob.section_meta.CATALOG.length > 0, 'CATALOG meta length is a real size, not 0');
 
-  // Verdicts: despite lagged reads, EVERY section's verdict survived
-  // (chaining), CATALOG's carries counts, ok verdicts carry outputTokens.
-  const v = stored('twize/cache_verdicts.json');
-  const runEntries = v.filter((e) => e.key === 'park_intel_dl_stable' && e.ts > '2026-11-02T04:00:00.000Z');
+  // Verdicts: EVERY section's verdict landed as its own write-once
+  // record, CATALOG's carries counts, ok verdicts carry outputTokens.
+  // The frozen single-file store was never written.
+  assert.equal(globalThis.__blobState.blobs.has('twize/cache_verdicts.json'), false, 'old verdict file untouched');
+  const runEntries = [];
+  for (const [pathname, e] of globalThis.__blobState.blobs) {
+    if (!pathname.startsWith('twize/verdicts/')) continue;
+    const rec = JSON.parse(e.body);
+    if (rec && rec.type === 'verdict' && rec.key === 'park_intel_dl_stable' && rec.ts > '2026-11-02T04:00:00.000Z') runEntries.push(rec);
+  }
   assert.equal(runEntries.length, 14, 'all 14 verdicts landed: ' + runEntries.map((e) => e.section).join(','));
   const cat = runEntries.find((e) => e.section === 'CATALOG');
   assert.ok(cat && cat.counts && cat.counts.attractions > 0 && cat.counts.venues > 0, 'CATALOG verdict carries counts');

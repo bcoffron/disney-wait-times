@@ -112,9 +112,20 @@ function isWdwBuildKey(key) { return typeof key === 'string' && key.includes('_w
 
 const LEGACY_PROMPTS = {
   park_intel:{system:'Disneyland expert. 2024-2026 only.',user:'Search TouringPlans AllEars MiceChat 2025-2026 for current Disneyland rope drop strategy, Lightning Lane Multi Pass order, peak-season crowds, top 10 tips, best times per land. Dense actionable guide.',maxTokens:1500},
-  dining_intel:{system:'Disneyland dining expert. 2024-2026 only.',user:'Search Disney Food Blog AllEars 2024-2026. Blue Bayou Cafe Orleans Bengal Barbecue Mint Julep (DL). Carthay Circle Lamplight Lounge Flos V8 (DCA). Rating must-orders reservation tips each.',maxTokens:1500},
+  // dining_intel ceiling (Dec 2026): was 1500 -- the Dec 1, 2026 build
+  // burned the whole budget on searches + thinking and emitted 0 chars
+  // (stop_reason=max_tokens, recorded fail), the same failure events_intel
+  // had twice. Raised to the dining_intel_dl precedent of 16000.
+  dining_intel:{system:'Disneyland dining expert. 2024-2026 only.',user:'Search Disney Food Blog AllEars 2024-2026. Blue Bayou Cafe Orleans Bengal Barbecue Mint Julep (DL). Carthay Circle Lamplight Lounge Flos V8 (DCA). Rating must-orders reservation tips each.',maxTokens:16000},
   dining_intel_dl:{system:'Disneyland Resort dining expert. Disneyland Park and Disney California Adventure ONLY. 2024-2026 sources only. Return ONLY valid JSON, no markdown, no preamble.',user:'Build a structured dining venue list for Disneyland Resort (Disneyland Park + Disney California Adventure ONLY -- never Walt Disney World, Magic Kingdom, EPCOT, or any Florida venue). Search DisneyFoodBlog and AllEars 2024-2026 for currently-operating venues. Return ONLY a JSON object: {"venues":[{"name":"","park":"DL"|"DCA","land":"","resv":"walkup"|"required"|"recommended"|"never_meal","topPick":"signature item","kids":"kid option","veg":null,"vegan":null,"gf":null}]}. Include veg/vegan/gf ONLY when you can verify a specific menu item exists for that need; otherwise null -- never guess. Cover major quick-service and table-service venues in both parks. Use only current venue names (e.g. Alien Pizza Planet not Redd Rocketts; Aunt Cass Cafe not Pacific Wharf Cafe). After any searches, your FINAL message must contain ONLY the JSON object inside a fenced code block: ```json{...}``` -- no commentary before or after the fence.',maxTokens:16000},
-  events_intel:{system:'Disneyland events expert.',user:'Special events at Disneyland over the next 30 days starting from today: ticketed events, closures, holidays in that window, shows, fireworks. Use the current date as the anchor and give specific dates.',maxTokens:4000},
+  // events_intel ceiling + shape (Dec 2026, Claude msg 228 item 3): was
+  // 4000 and truncated at max_tokens on Nov 8 and Nov 15, 2026 (the guard
+  // kept the last good copy both times). Raised to 16000, the dining
+  // precedent (the Nov 1 dining build used 11,210 output tokens at that
+  // ceiling and completes well inside the 300s function limit), and the
+  // answer is now terse structured lines instead of prose, which cuts
+  // tokens per event. Chunking stays unbuilt unless 16000 still truncates.
+  events_intel:{system:'Disneyland events expert.',user:'Special events at Disneyland over the next 30 days starting from today: ticketed events, closures, holidays in that window, shows, fireworks. Use the current date as the anchor and give specific dates. Answer in terse structured lines only -- one event per line, in this format: YYYY-MM-DD | DL or DCA | event name | times or ticket detail. No prose paragraphs, no preamble, no closing summary.',maxTokens:16000},
   park_hours_intel:{system:'Return ONLY valid JSON, no markdown, no explanation.',user:'Search disneylandresort.com or isitpagdisney.com for Disneyland and DCA hours for the next 14 days starting from today. Return ONLY this exact JSON format: {"YYYY-MM-DD":{"dl":{"open":"HH:MM","close":"HH:MM"},"dca":{"open":"HH:MM","close":"HH:MM"}}} for all 14 dates, keyed by the actual calendar dates.',maxTokens:2500},
   character_intel:{system:'Disneyland Resort character meet-and-greet expert. Current 2025-2026 only. DL and DCA only -- never Walt Disney World/Florida. Return ONLY valid JSON inside a fenced code block, no commentary.',user:'Search AllEars, MiceChat, DisneyTouristBlog, and the official Disneyland site (2025-2026) for current Disneyland Resort character meet-and-greet info. Return JSON: {"characters":[{"name":"...","category":"...","park":"DL or DCA","location":"land or spot","notes":"timing/tips"}]}. The category field MUST be EXACTLY one of these six lowercase values: princess, classic, star_wars, pixar, marvel, villain. You MUST include real, currently-appearing meets for ALL SIX categories: princess (e.g. princesses at Royal Hall/Fantasy Faire); classic (Mickey, Minnie, Donald, Daisy, Goofy, Pluto, Chip and Dale -- Toontown, Main Street); star_wars (characters in Star Wars Galaxy Edge -- e.g. Chewbacca, Vi Moradi, Kylo Ren, Rey, stormtroopers); pixar (Woody/Buzz/Jessie, Pixar Pier characters, Edna/Incredibles at Avengers-adjacent areas, characters at DCA Pixar Pier); marvel (Avengers Campus at DCA -- Spider-Man, Captain America, Black Panther, Black Widow, Doctor Strange, etc.); villain (seasonal/where they appear -- e.g. villains during Halloween/Oogie Boogie Bash, or year-round meets if any). Only include characters that genuinely appear at the Disneyland Resort right now. If a category has limited or seasonal availability, still include its real entries and note the seasonality. Use only current 2025-2026 information. Keep every notes field to ONE short sentence (20 words max) and include at most 6 characters per category (about 24-30 total) -- a complete roster matters more than long notes.',maxTokens:9000},
   photo_ops:{system:'Disneyland Resort guest photography expert -- the iconic photo spots visitors plan for. Current 2025-2026 only. DL and DCA only -- never Walt Disney World/Florida. Return ONLY valid JSON inside a fenced code block, no commentary.',user:'Search DisneyTouristBlog, AllEars, MiceChat and Disney Parks sources (2025-2026) for the BEST guest photo spots at Disneyland Park and Disney California Adventure. Return JSON: {"spots":[{"name":"...","park":"DL or DCA","land":"...","shot":"...","bestTime":"...","short":"...","sampleUrl":"..."}]}. The shot field is ONE guest-facing sentence describing the specific photo: where to stand and what landmark fills the background (example: "Stand in the middle of Main Street, U.S.A. facing the castle -- Sleeping Beauty Castle fills the background behind your group."). Include 16-20 spots, roughly half in each park, covering at least: the Main Street castle shot, the Partners statue, Sleeping Beauty Castle from the front, the Millennium Falcon in Star Wars: Galaxy\'s Edge, the Galaxy\'s Edge rock spires, Cars Land neon signs at dusk on Route 66, the Radiator Springs Ornament Valley mountain backdrop, Pixar Pier with the Incredicoaster and Pixar Pal-A-Round behind you at sunset, Buena Vista Street with the Carthay Circle tower, Grizzly Peak and its waterfall, the Mark Twain riverfront in Frontierland, the "it\'s a small world" facade lit up at night, Avengers Campus headquarters, Snow White\'s wishing well grotto, and the New Orleans Square riverfront. bestTime is exactly one of: any, morning, golden hour, sunset, night. The short field is a phrase of at most 11 words naming the standpoint and the backdrop, with NO ending period, starting lowercase unless it opens with a place name (example: "the Haunted Mansion gates with the manor behind you"). The sampleUrl field must link to ONE SINGLE PHOTO of this exact spot -- never a blog post, article, or listicle page (guests tap it expecting to see just the photo). Acceptable: a direct image file URL ending .jpg, .jpeg, .png, or .webp; a single Instagram post (instagram.com/p/...); a single Flickr photo page (flickr.com/photos/...); or a Wikimedia Commons file page (commons.wikimedia.org/wiki/File:...). Use only a real URL taken from your search results --  NEVER invent, shorten, or guess a URL; if you cannot find a real page for a spot, omit sampleUrl for that spot. Only real, current photo locations -- no invented backdrops.',maxTokens:9000}
@@ -626,35 +637,140 @@ async function blobStore(key, cacheData) {
   return blob.url;
 }
 
-// ==== CACHE VERDICT RECORD START ====
-// CACHE VERDICT RECORD (Oct 22, 2026): every build attempt -- fan-out,
-// &section=, &key= legacy; forced or freshness-driven -- appends one entry
-// to a rolling blob, twize/cache_verdicts.json (a JSON array, most recent
-// 200 entries). Until now a failed or empty build vanished silently: DL
-// CURRENT_CLOSURES sat stale from Oct 8, 2026 and park_hours_intel stored
-// a wrong-shaped payload on Oct 22 with no signal anywhere. The reader
-// side (a daily check) lives outside this file; this is the write side.
+// ==== CACHE VERDICT STORE (write-once records) START ====
+// CACHE VERDICT STORE (Dec 2026; Claude msg 228 item 2, replacing the
+// Oct 22, 2026 single-file record): every build attempt -- fan-out,
+// &section=, &key= legacy; forced or freshness-driven -- writes verdict
+// records, and every invocation writes a heartbeat (see beginRun). Until
+// Nov 2026 the record was one rolling blob, twize/cache_verdicts.json,
+// maintained by read-modify-write on a 200-entry array. That store
+// provably lost entries -- Nov 13 (a DINING_CLOSURES ok whose build is
+// in the blob), Nov 23 (2 of 14 stable fanout verdicts), Nov 26->27
+// (14 scattered entries) -- under concurrent writes, cap churn, and this
+// store's read-after-write lag, so the diagnostic record itself could
+// not be trusted. The replacement is write-once records, one blob per
+// record, never overwritten:
+//
+//   twize/verdicts/<YYYY-MM-DD>/<leg>/<runId>/<seq>-<kind>.json
+//
+// kind is 'start' (the heartbeat, seq 000), one 'section-<NAME>' record
+// per section or legacy key as it finishes, 'gate-<NAME>' for every gate
+// decision (auth, run cap, WDW skip, fanout time-budget deferral), and
+// 'end' on every exit path. runId is the run's start time plus a random
+// suffix. A run that dies mid-fanout still shows which sections
+// finished, and "never invoked" vs "invoked and left early (reason)" vs
+// "died after section X" are distinguishable from the records alone.
+// Records written by a sweep run carry mode:'sweep' and catchUp:true --
+// a sweep heal is NOT a clean primary run, and the watchdog counts
+// misses on the primary schedule only. The old cache_verdicts.json is
+// left frozen as a snapshot; nothing writes or reads it after this pass.
+//
 // A verdict write must NEVER break or block a build: all of it is
-// best-effort try/catch, and a read-back mismatch is logged, not thrown
-// (this store has known read-after-write lag; the next append re-reads
-// and self-heals the chain). Entry shape:
-// {ts, key, section, via ('fanout'|'section'|'legacy'), outcome
-// ('ok'|'fail'|'empty-output'|'skipped-fresh'), bytes, webSearchRequests,
-// model, error, note, stopReason, blockTypes, attempts}. The last three are
-// response diagnostics captured from the most recent model call (see
-// lastCallDiag): they attach to 'fail'/'empty-output' entries only, so an
-// unusable model response is never again just 'Response too short: 0 chars'
-// with no hint of what the API actually returned. 'note' is an optional additive field for non-fatal
-// detail worth keeping with the entry (e.g. park_hours entries dropped by
-// per-entry validation on an otherwise-ok build). Errors are kept to 1200
-// chars so a rejection can carry its own diagnosis (counts, sample bad
-// entries, payload head) instead of a bare summary.
-const CACHE_VERDICTS_KEY = 'twize/cache_verdicts.json';
-const CACHE_VERDICTS_CAP = 200;
+// best-effort try/catch. Section/key record shape (the Oct 22 fields,
+// kept so existing readers see the same entries):
+// {type:'verdict', ts, key, section, via ('fanout'|'section'|'legacy'),
+// outcome ('ok'|'fail'|'empty-output'|'skipped-fresh'), bytes,
+// webSearchRequests, model, error, note, stopReason, blockTypes,
+// attempts, outputTokens, counts, runId, leg, mode, catchUp, commit}.
+// The diagnostic fields (stopReason/blockTypes/attempts/maxUsesExceeded/
+// outputTokens) attach from the most recent model call (lastCallDiag)
+// to 'fail'/'empty-output' entries, so an unusable model response is
+// never again just 'Response too short: 0 chars'. Errors are kept to
+// 1200 chars so a rejection can carry its own diagnosis.
+const VERDICTS_PREFIX = 'twize/verdicts/';
+const VERDICT_RETENTION_DAYS = 30;
 const CACHE_BUILD_MODEL = 'claude-sonnet-5-5';
 let lastCallUsage = null; // usage of the most recent callClaude() call
 let lastCallDiag = null; // {stopReason, blockTypes, attempts} of the most recent model call (any builder)
-let lastVerdictSnapshot = null; // last verdict array THIS invocation wrote (lag chain, see recordCacheVerdict)
+
+// The active invocation's run context, created by beginRun() as the
+// handler's first act. Builders invoked outside the handler (unit tests,
+// ad-hoc calls) get a lazily created context from ensureRun() so their
+// verdicts still land inside a run folder.
+let activeRun = null;
+
+function newRunId(startedAtIso) {
+  return startedAtIso.replace(/[:.]/g, '-') + '-' + Math.random().toString(36).slice(2, 8);
+}
+function ensureRun(seed) {
+  if (activeRun) return activeRun;
+  const nowIso = new Date().toISOString();
+  activeRun = {
+    runId: newRunId(nowIso),
+    leg: (seed && seed.key) || 'adhoc',
+    mode: 'primary',
+    source: 'in-process',
+    commit: process.env.VERCEL_GIT_COMMIT_SHA || 'unknown',
+    startedAt: nowIso, seq: 0, runCount: null,
+    key: (seed && seed.key) || null, section: (seed && seed.section) || null,
+  };
+  return activeRun;
+}
+function verdictRecordPath(run, kind) {
+  const seq = String(run.seq).padStart(3, '0');
+  return VERDICTS_PREFIX + run.startedAt.slice(0, 10) + '/' + run.leg + '/' + run.runId + '/' + seq + '-' + kind + '.json';
+}
+async function writeVerdictRecord(run, kind, payload) {
+  const path = verdictRecordPath(run, kind);
+  run.seq += 1;
+  try {
+    // allowOverwrite:false makes the write-once rule mechanical: a
+    // record path, once written, can never be replaced.
+    await put(path, JSON.stringify(payload), {
+      access: 'public', addRandomSuffix: false, contentType: 'application/json', allowOverwrite: false
+    });
+  } catch (e) {
+    console.warn('[cron-cache] verdict record write failed (' + kind + '): ' + e.message);
+  }
+  return path;
+}
+
+// HEARTBEAT (Claude msg 228 item 1): the start record is the invocation's
+// very first act, written before any auth result is acted on and before
+// any gate, and carries the commit SHA, the requested key/section, and
+// the invocation source. endRun() closes the run on every exit path.
+async function beginRun(info) {
+  const nowIso = new Date().toISOString();
+  activeRun = {
+    runId: newRunId(nowIso),
+    leg: info.leg || 'legacy',
+    mode: info.mode || 'primary',
+    source: info.source || 'unknown',
+    commit: process.env.VERCEL_GIT_COMMIT_SHA || 'unknown',
+    startedAt: nowIso, seq: 0, runCount: null,
+    key: info.key || null, section: info.section || null,
+  };
+  await writeVerdictRecord(activeRun, 'start', {
+    type: 'start', ts: nowIso, runId: activeRun.runId, leg: activeRun.leg,
+    mode: activeRun.mode, catchUp: activeRun.mode === 'sweep', source: activeRun.source,
+    commit: activeRun.commit, key: activeRun.key, section: activeRun.section,
+    force: !!info.force, sweep: activeRun.mode === 'sweep',
+  });
+  return activeRun;
+}
+async function endRun(outcome, detail) {
+  const run = activeRun;
+  if (!run) return;
+  activeRun = null;
+  await writeVerdictRecord(run, 'end', Object.assign({
+    type: 'end', ts: new Date().toISOString(), runId: run.runId, leg: run.leg,
+    mode: run.mode, catchUp: run.mode === 'sweep', outcome,
+    key: run.key, section: run.section, runCount: run.runCount,
+    durationMs: Date.now() - new Date(run.startedAt).getTime(),
+  }, detail || {}));
+}
+// A verdict for a gate decision (auth failure, run-cap abort, WDW skip,
+// fanout deferral): before this pass the cap abort and the budget
+// deferral were the two silent exits in the invocation path.
+async function recordGateVerdict(gate, outcome, detail) {
+  const run = ensureRun(detail);
+  await writeVerdictRecord(run, 'gate-' + gate, Object.assign({
+    type: 'gate', gate, ts: new Date().toISOString(), runId: run.runId, leg: run.leg,
+    mode: run.mode, catchUp: run.mode === 'sweep', outcome,
+    key: run.key, section: run.section,
+  }, detail || {}));
+}
+
 function lastCallSearches() {
   const u = lastCallUsage;
   return (u && u.server_tool_use && typeof u.server_tool_use.web_search_requests === 'number') ? u.server_tool_use.web_search_requests : null;
@@ -669,8 +785,12 @@ async function recordCacheVerdict(entry) {
     // recent model call's capture unless the caller passes its own.
     const diagOutcome = entry.outcome || 'ok';
     const diag = entry.diag || ((diagOutcome === 'fail' || diagOutcome === 'empty-output') ? lastCallDiag : null);
+    const run = ensureRun(entry);
     const full = {
+      type: 'verdict',
       ts: new Date().toISOString(),
+      runId: run.runId, leg: run.leg, mode: run.mode, catchUp: run.mode === 'sweep',
+      commit: run.commit,
       key: entry.key || null,
       section: entry.section || null,
       via: entry.via || null,
@@ -687,43 +807,107 @@ async function recordCacheVerdict(entry) {
       outputTokens: (typeof entry.outputTokens === 'number') ? entry.outputTokens : ((diag && typeof diag.outputTokens === 'number') ? diag.outputTokens : null),
       counts: (entry.counts && typeof entry.counts === 'object') ? entry.counts : null
     };
-    let arr = [];
-    try {
-      const { blobs } = await list({ prefix: CACHE_VERDICTS_KEY });
-      if (blobs && blobs.length) {
-        const raw = await (await fetch(blobs[0].downloadUrl || blobs[0].url)).json();
-        if (Array.isArray(raw)) arr = raw;
-      }
-    } catch (e) { /* no readable verdict blob yet -- start fresh */ }
-    // Lag chain (Nov 3, 2026): this store's read-after-write lag means the
-    // fetched array can predate verdicts THIS invocation already wrote --
-    // the Nov 2 fanout lost CATALOG's verdict exactly that way (its append
-    // read the pre-SHOW array and a later write overwrote it). Within an
-    // invocation, chain appends on our own last written snapshot whenever
-    // it is ahead of what the read returned.
-    if (lastVerdictSnapshot && lastVerdictSnapshot.length &&
-        (arr.length < lastVerdictSnapshot.length ||
-         (arr.length && lastVerdictSnapshot[lastVerdictSnapshot.length - 1].ts > arr[arr.length - 1].ts))) {
-      arr = lastVerdictSnapshot.slice();
-    }
-    arr.push(full);
-    if (arr.length > CACHE_VERDICTS_CAP) arr = arr.slice(arr.length - CACHE_VERDICTS_CAP);
-    const blob = await put(CACHE_VERDICTS_KEY, JSON.stringify(arr), {
-      access: 'public', addRandomSuffix: false, contentType: 'application/json', allowOverwrite: true
-    });
-    lastVerdictSnapshot = arr;
-    // Read-back verify: log a mismatch rather than failing -- store lag is
-    // expected on this store and the build must not be its victim.
-    try {
-      const back = await (await fetch(blob.url)).json();
-      const last = Array.isArray(back) ? back[back.length - 1] : null;
-      if (!last || last.ts !== full.ts) console.warn('[cron-cache] verdict readback mismatch for ' + full.key + '/' + (full.section || '-') + ' (store lag likely)');
-    } catch (e) { console.warn('[cron-cache] verdict readback failed: ' + e.message); }
+    const kind = entry.kind || (entry.section ? 'section-' + entry.section : (entry.key ? 'section-' + entry.key : 'verdict'));
+    await writeVerdictRecord(run, kind, full);
   } catch (e) {
     console.warn('[cron-cache] verdict record failed (build unaffected): ' + e.message);
   }
 }
-// ==== CACHE VERDICT RECORD END ====
+
+// ---- Verdict record readers (back-off, sweep, in-flight check) ----
+// Listing the verdict prefix returns metadata only (pathname,
+// uploadedAt); record bodies are fetched just for the newest candidates
+// a reader actually needs.
+async function listVerdictBlobs(prefix) {
+  const out = [];
+  let cursor;
+  do {
+    const page = await list(cursor ? { prefix, cursor } : { prefix });
+    if (page && Array.isArray(page.blobs)) out.push(...page.blobs);
+    cursor = page && page.cursor ? page.cursor : undefined;
+  } while (cursor);
+  return out;
+}
+function parseVerdictPath(pathname) {
+  const parts = String(pathname || '').split('/');
+  if (parts.length !== 6 || parts[0] !== 'twize' || parts[1] !== 'verdicts') return null;
+  const m = parts[5].match(/^\d+-(.+)\.json$/);
+  if (!m) return null;
+  return { date: parts[2], leg: parts[3], runId: parts[4], kind: m[1], pathname, };
+}
+async function fetchVerdictRecords(maxFetch, filter) {
+  const blobs = await listVerdictBlobs(VERDICTS_PREFIX);
+  const cands = [];
+  for (const b of blobs) {
+    const meta = parseVerdictPath(b.pathname);
+    if (!meta) continue;
+    meta.url = b.downloadUrl || b.url;
+    meta.uploadedAt = b.uploadedAt || '';
+    if (filter && !filter(meta)) continue;
+    cands.push(meta);
+  }
+  cands.sort((a, b) => (a.uploadedAt < b.uploadedAt ? 1 : a.uploadedAt > b.uploadedAt ? -1 : 0));
+  const records = [];
+  for (const cand of cands) {
+    if (records.length >= maxFetch) break;
+    try {
+      const rec = await (await fetch(cand.url)).json();
+      if (rec && typeof rec === 'object') { rec._leg = cand.leg; rec._kind = cand.kind; records.push(rec); }
+    } catch (e) { /* best-effort */ }
+  }
+  return records;
+}
+// Latest recorded outcome per section for a fanout key (failure back-off
+// in buildAllSections). Reads the write-once records; the frozen
+// cache_verdicts.json is no longer consulted.
+async function latestSectionOutcomes(cacheKey) {
+  const outcomes = {};
+  try {
+    const records = await fetchVerdictRecords(120, (m) =>
+      (m.leg === cacheKey || m.leg === 'sweep') && m.kind.indexOf('section-') === 0);
+    for (const rec of records) {
+      if (rec.key === cacheKey && rec.section && rec.outcome && !(rec.section in outcomes)) {
+        outcomes[rec.section] = rec.outcome;
+      }
+    }
+  } catch (e) { /* no verdict history -- plain stalest-first */ }
+  return outcomes;
+}
+// Latest verdict record (any outcome) for a legacy key, or null.
+async function latestKeyVerdict(key) {
+  try {
+    const records = await fetchVerdictRecords(10, (m) =>
+      (m.leg === key || m.leg === 'sweep' || m.leg === 'legacy') && m.kind === 'section-' + key);
+    for (const rec of records) {
+      if (rec.key === key && rec.outcome) return rec;
+    }
+  } catch (e) { /* best-effort */ }
+  return null;
+}
+// A leg is in flight when its newest run has a start record, no end
+// record, and started recently (a live run cannot exceed the 300s
+// function limit; 10 minutes leaves generous margin). The sweep skips
+// in-flight legs: their sections are probably still being built.
+async function legInFlight(leg) {
+  try {
+    const blobs = await listVerdictBlobs(VERDICTS_PREFIX);
+    const runs = {};
+    for (const b of blobs) {
+      const meta = parseVerdictPath(b.pathname);
+      if (!meta || meta.leg !== leg) continue;
+      if (!runs[meta.runId]) runs[meta.runId] = { start: null, end: false };
+      if (meta.kind === 'start') runs[meta.runId].start = b.uploadedAt || null;
+      if (meta.kind === 'end') runs[meta.runId].end = true;
+    }
+    const now = Date.now();
+    for (const id of Object.keys(runs)) {
+      const r = runs[id];
+      if (r.start && !r.end && (now - new Date(r.start).getTime()) < 10 * 60 * 1000) return true;
+    }
+  } catch (e) { /* best-effort: treat as not in flight */ }
+  return false;
+}
+// ==== CACHE VERDICT STORE (write-once records) END ====
 
 function extractJson(text) {
   if(!text) return null;
@@ -1672,14 +1856,14 @@ async function setRateLimit() {
 //   finished section into the blob, so a budget-capped run returns partial
 //   progress and the next run resumes with the remaining stale sections.
 // - Fail-loud: per-section errors are collected and returned; any failure -> 500.
-async function buildAllSections(cacheKey, apiKey, opts) {
+export async function buildAllSections(cacheKey, apiKey, opts) {
   opts = opts || {};
   // WDW launch gate (defense in depth): never fan out over a WDW key.
   if (!WDW_BUILDS_ENABLED && isWdwBuildKey(cacheKey)) {
     return { key: cacheKey, built: 0, skipped: 0, failed: 0, errors: [], remaining: [], partial: false, skippedReason: 'wdw-builds-disabled' };
   }
   const t0 = Date.now();
-  const TIME_BUDGET_MS = 240000;
+  const TIME_BUDGET_MS = (typeof opts.timeBudgetMs === 'number') ? opts.timeBudgetMs : 240000;
   const isStable = cacheKey.includes('stable');
   const promptMap = isStable ? STABLE_SECTION_PROMPTS : DYNAMIC_SECTION_PROMPTS;
   // Resort-aware: _WDW prompt variants are never iterated as sections, and _wdw_
@@ -1715,17 +1899,24 @@ async function buildAllSections(cacheKey, apiKey, opts) {
   // stalest-first ordering alone, a structurally-doomed section is still
   // the stalest next run and eats the time budget first, starving the
   // rest (the Nov 2 wave's three max_tokens failures would have done
-  // exactly that again on the next run). Read once, best-effort.
-  const lastOutcome = {};
+  // exactly that again on the next run). Read once, best-effort, from the
+  // write-once verdict records (Dec 2026: the frozen cache_verdicts.json
+  // is no longer consulted).
+  const lastOutcome = await latestSectionOutcomes(cacheKey);
+
+  // Persisted fanout remainder (Dec 2026): when a previous run hit the
+  // time budget it stored the sections it never reached here. They sort
+  // first (behind only the failure back-off), so an interrupted fanout
+  // resumes where it stopped instead of re-deriving everything.
+  const remainderKey = 'twize/fanout_remainder_' + cacheKey + '.json';
+  const remainderSet = new Set();
   try {
-    const { blobs } = await list({ prefix: CACHE_VERDICTS_KEY });
+    const { blobs } = await list({ prefix: remainderKey });
     if (blobs && blobs.length) {
       const raw = await (await fetch(blobs[0].downloadUrl || blobs[0].url)).json();
-      if (Array.isArray(raw)) for (const e of raw) {
-        if (e && e.key === cacheKey && e.section) lastOutcome[e.section] = e.outcome;
-      }
+      if (raw && Array.isArray(raw.sections)) for (const n of raw.sections) remainderSet.add(n);
     }
-  } catch (e) { /* no verdict history -- plain stalest-first */ }
+  } catch (e) { /* no readable remainder -- plain ordering */ }
 
   const now = Date.now();
   const sectionAgeMs = (name) => {
@@ -1743,6 +1934,8 @@ async function buildAllSections(cacheKey, apiKey, opts) {
   sectionNames.sort((a, b) => {
     const fa = lastOutcome[a] === 'fail' ? 1 : 0, fb = lastOutcome[b] === 'fail' ? 1 : 0;
     if (fa !== fb) return fa - fb;
+    const ra = remainderSet.has(a) ? 0 : 1, rb = remainderSet.has(b) ? 0 : 1;
+    if (ra !== rb) return ra - rb;
     const da = sectionAgeMs(a), db = sectionAgeMs(b);
     if (da === db) return 0;
     return db - da;
@@ -1783,10 +1976,15 @@ async function buildAllSections(cacheKey, apiKey, opts) {
 
   const results = [], errors = [], skipped = [];
   let sinceFlush = 0;
+  let budgetHit = false;
   for (const name of sectionNames) {
-    if (!isStale(name)) { skipped.push(name); await recordCacheVerdict({ key: cacheKey, section: name, via: 'fanout', outcome: 'skipped-fresh' }); continue; }
+    // In sweep mode the per-section skipped-fresh verdicts are suppressed:
+    // the sweep writes one summary record per run instead of a record per
+    // fresh section per day. Primary runs keep the per-section record.
+    if (!isStale(name)) { skipped.push(name); if (!opts.sweep) await recordCacheVerdict({ key: cacheKey, section: name, via: 'fanout', outcome: 'skipped-fresh' }); continue; }
     if (Date.now() - t0 > TIME_BUDGET_MS) {
       console.log('[cron-cache] buildAllSections: time budget reached at ' + name + ', deferring the rest to the next run');
+      budgetHit = true;
       break;
     }
     try {
@@ -1816,15 +2014,135 @@ async function buildAllSections(cacheKey, apiKey, opts) {
   skipped.forEach(n => { doneSet[n] = true; });
   errors.forEach(e => { doneSet[e.section] = true; });
   const remaining = sectionNames.filter(n => !doneSet[n]);
+
+  // Time-budget deferral (Dec 2026): before this pass a budget-capped
+  // fanout was a SILENT partial -- deferred sections got no verdict and
+  // the remainder existed only in the HTTP response nobody reads. Now
+  // the deferral gets a gate verdict naming the deferred sections, and
+  // the remainder is persisted to a blob the next invocation (primary or
+  // sweep) reads at fanout start and builds first. A fanout that leaves
+  // nothing deferred clears any stored remainder.
+  const deferred = remaining.filter(n => isStale(n));
+  if (budgetHit && deferred.length) {
+    await recordGateVerdict('deferral', 'deferred', { key: cacheKey, deferred, note: 'fanout time budget reached; sections deferred to a later invocation' });
+    try {
+      await put(remainderKey, JSON.stringify({ key: cacheKey, sections: deferred, ts: new Date().toISOString(), runId: activeRun ? activeRun.runId : null }), {
+        access: 'public', addRandomSuffix: false, contentType: 'application/json', allowOverwrite: true
+      });
+    } catch (e) { console.warn('[cron-cache] remainder persist failed for ' + cacheKey + ': ' + e.message); }
+  } else if (!deferred.length && remainderSet.size) {
+    try {
+      const { blobs } = await list({ prefix: remainderKey });
+      if (blobs && blobs.length) for (const b of blobs) await del(b.downloadUrl || b.url);
+    } catch (e) { /* best-effort clear */ }
+  }
   return { key: cacheKey, built: results.length, skipped: skipped.length, failed: errors.length, errors, remaining, partial: remaining.length > 0 };
 }
 
+
+// ---- SWEEP MODE (Dec 2026; Claude msg 228 item 1, rescoped by the
+// Nov 29 root-cause report) ----
+// A second cron entry invokes this same function with ?sweep=1 at
+// ~08:00Z, after the last primary leg and before the watchdog's morning
+// read. The Nov 29 investigation established that the "missed cycles"
+// were overwhelmingly invocations that were never scheduled on the
+// sparse vercel.json timetable -- the schedule is deliberate and the
+// sweep does NOT change it. What the sweep heals is the real residue:
+// sections with a RECORDED failure verdict or a stale built_at under
+// the builder's own freshness check, which previously waited a full
+// schedule cycle for a retry (events_intel sat stale 14 days that way,
+// Nov 8-22). Thresholds are the builder's own -- buildAllSections'
+// per-section isStale for fanout keys, isFresh() for legacy keys -- so
+// the sweep and the builder can never disagree about what is stale.
+// A leg whose newest run has a start record and no end record is
+// probably still running and is skipped. Every build the sweep performs
+// is recorded with mode:'sweep' / catchUp:true -- a catch-up is never
+// counted as a clean primary run. The sweep also owns verdict-store
+// retention: date folders older than VERDICT_RETENTION_DAYS under the
+// verdict prefix (and nothing outside it) are deleted here.
+async function runSweep(apiKey) {
+  const t0 = Date.now();
+  const TIME_BUDGET_MS = 240000;
+  const summary = { retentionDeleted: 0, fanout: {}, legacy: {}, skippedInFlight: [], deferred: [], failures: [] };
+
+  // 1) Retention: delete verdict records whose date folder is older than
+  //    the retention window. "Last success per section" is taken from
+  //    each data blob's own built_at, never from verdict history, so
+  //    retention can never blind the staleness check.
+  try {
+    const cutoff = new Date(Date.now() - VERDICT_RETENTION_DAYS * 86400000).toISOString().slice(0, 10);
+    const blobs = await listVerdictBlobs(VERDICTS_PREFIX);
+    const old = blobs.filter((b) => {
+      const meta = parseVerdictPath(b.pathname);
+      return meta && meta.date < cutoff;
+    });
+    for (const b of old) {
+      try { await del(b.downloadUrl || b.url); summary.retentionDeleted++; }
+      catch (e) { /* best-effort */ }
+    }
+  } catch (e) { console.warn('[cron-cache] sweep retention failed: ' + e.message); }
+
+  // 2) Fanout keys: rebuild whatever the builder's own freshness check
+  //    calls stale, unless the leg is in flight.
+  for (const key of ['park_intel_dl_stable', 'park_intel_dl_dynamic']) {
+    if (Date.now() - t0 > TIME_BUDGET_MS) { summary.deferred.push(key); continue; }
+    if (await legInFlight(key)) { summary.skippedInFlight.push(key); continue; }
+    try {
+      const r = await buildAllSections(key, apiKey, { sweep: true });
+      summary.fanout[key] = { built: r.built, skipped: r.skipped, failed: r.failed, remaining: r.remaining };
+      if (r.failed > 0) summary.failures.push({ key, errors: r.errors });
+    } catch (e) {
+      summary.failures.push({ key, error: e.message });
+    }
+  }
+
+  // 3) Legacy keys: retry on a recorded failure verdict (fail or
+  //    empty-output as the key's latest verdict) or a stale blob under
+  //    isFresh(), the builder's own check. Skipped when in flight.
+  const legacyKeys = ['park_intel', 'dining_intel', 'dining_intel_dl', 'events_intel', 'park_hours_intel', 'character_intel', 'photo_ops'];
+  for (const k of legacyKeys) {
+    if (Date.now() - t0 > TIME_BUDGET_MS) { summary.deferred.push(k); continue; }
+    if (await legInFlight(k)) { summary.skippedInFlight.push(k); continue; }
+    let shouldBuild = false, reason = null;
+    const last = await latestKeyVerdict(k);
+    if (last && (last.outcome === 'fail' || last.outcome === 'empty-output')) { shouldBuild = true; reason = 'recorded-' + last.outcome; }
+    if (!shouldBuild && !(await isFresh(k))) { shouldBuild = true; reason = 'stale'; }
+    if (!shouldBuild) { summary.legacy[k] = { skipped: true }; continue; }
+    try {
+      const r = await buildLegacy(k, apiKey);
+      summary.legacy[k] = { built: true, reason, length: (r && r.length) || 0 };
+    } catch (e) {
+      await recordCacheVerdict({ key: k, via: 'legacy', outcome: 'fail', error: e.message });
+      summary.legacy[k] = { built: false, reason, error: e.message };
+      summary.failures.push({ key: k, error: e.message });
+    }
+  }
+
+  if (summary.deferred.length) {
+    await recordGateVerdict('deferral', 'deferred', { deferred: summary.deferred, note: 'sweep time budget reached; work deferred to the next invocation' });
+  }
+  // One summary record for the whole sweep run (kind 'sweep-summary'),
+  // written into the sweep run's own folder.
+  const run = ensureRun({});
+  await writeVerdictRecord(run, 'sweep-summary', {
+    type: 'sweep-summary', ts: new Date().toISOString(), runId: run.runId, leg: run.leg,
+    mode: 'sweep', catchUp: true, outcome: summary.failures.length ? 'fail' : 'ok',
+    retentionDeleted: summary.retentionDeleted, fanout: summary.fanout, legacy: summary.legacy,
+    skippedInFlight: summary.skippedInFlight, deferred: summary.deferred, failures: summary.failures,
+  });
+  return summary;
+}
 
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin','*');
   res.setHeader('Access-Control-Allow-Methods','GET, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers','Content-Type, Authorization, x-admin-key');
   if(req.method==='OPTIONS') return res.status(200).end();
+
+  const requestedKey = req.query.key;
+  const requestedSection = req.query.section;
+  const force = req.query.force === '1';
+  const sweepMode = req.query.sweep === '1';
 
   const secret = process.env.CRON_SECRET;
   const isAuthed = secret && req.headers.authorization === ('Bearer '+secret);
@@ -1836,16 +2154,33 @@ export default async function handler(req, res) {
   // unaffected. Manual rebuilds: dashboard Run, or the admin-key path.
   const ADMIN_KEY_CC = (process.env.ADMIN_KEY).toLowerCase();
   const isAdminCC = (req.headers['x-admin-key'] || '').toLowerCase() === ADMIN_KEY_CC;
+
+  // HEARTBEAT FIRST (Dec 2026; Claude msg 228 item 1): the start record
+  // is written before any auth result is acted on and before any gate,
+  // so every invocation -- authenticated or not, capped or not -- leaves
+  // a record that distinguishes "never invoked" from "invoked and left
+  // early (reason)" from "died after section X". Every exit path below
+  // closes the run with endRun().
+  const ua = String(req.headers['user-agent'] || '');
+  const source = isAuthed ? 'cron-secret' : isAdminCC ? 'admin-key' : (ua.indexOf('vercel-cron') !== -1 ? 'vercel-cron' : 'unknown');
+  await beginRun({
+    leg: sweepMode ? 'sweep' : (requestedKey || 'legacy'),
+    mode: sweepMode ? 'sweep' : 'primary',
+    source, key: requestedKey || null, section: requestedSection || null, force,
+  });
+
   if (!isAuthed && !isAdminCC) {
     console.warn('[cron-cache] Unauthorized request blocked -- ip:', req.headers['x-forwarded-for'] || 'unknown');
+    await recordGateVerdict('auth', 'auth-fail', { note: 'unauthenticated invocation blocked' });
+    await endRun('auth-fail');
     return res.status(401).json({ error: 'Unauthorized.' });
   }
 
   const apiKey = process.env.ANTHROPIC_API_KEY;
-  if(!apiKey) return res.status(500).json({error:'No ANTHROPIC_API_KEY'});
+  if(!apiKey) { await endRun('error', { error: 'No ANTHROPIC_API_KEY' }); return res.status(500).json({error:'No ANTHROPIC_API_KEY'}); }
 
   const DAILY_RUN_CAP = 7;
-  const isForcedRun = req.query.force === '1';
+  const isForcedRun = force;
   if (!isForcedRun) {
     try {
       const today = new Date().toISOString().split('T')[0];
@@ -1858,11 +2193,15 @@ export default async function handler(req, res) {
       }
       if (runCount >= DAILY_RUN_CAP) {
         console.warn('[cron-cache] Daily run cap reached (' + runCount + ' runs today) -- aborting. Use force=1 for a manual rebuild.');
+        if (activeRun) activeRun.runCount = runCount;
+        await recordGateVerdict('run-cap', 'cap-abort', { count: runCount, cap: DAILY_RUN_CAP });
+        await endRun('cap-abort', { runCount });
         return res.status(429).json({ error: 'Daily run cap reached. Max ' + DAILY_RUN_CAP + ' cron runs per day. Use force=1 to override for a manual rebuild.' });
       }
       await put(capKey, JSON.stringify({ count: runCount + 1, lastRun: new Date().toISOString() }), {
         access: 'public', addRandomSuffix: false, contentType: 'application/json', allowOverwrite: true
       });
+      if (activeRun) activeRun.runCount = runCount + 1;
       console.log('[cron-cache] Daily run count:', runCount + 1);
     } catch(capErr) {
       console.warn('[cron-cache] Could not check run cap:', capErr.message);
@@ -1871,25 +2210,38 @@ export default async function handler(req, res) {
     console.log('[cron-cache] Forced run (force=1) -- bypassing daily cap');
   }
 
-  const force = req.query.force === '1';
-  const requestedKey = req.query.key;
-  const requestedSection = req.query.section;
-
   // WDW launch gate: no request path builds park_intel_wdw_* sections
   // while WDW is unlaunched (see WDW_BUILDS_ENABLED above). Covers both
   // the &section= dispatch and the fan-out dispatch below in one place.
   if (!WDW_BUILDS_ENABLED && isWdwBuildKey(requestedKey)) {
     console.log('[cron-cache] WDW build skipped (launch gate): key=' + requestedKey + (requestedSection ? ' section=' + requestedSection : ''));
+    await recordGateVerdict('wdw', 'skipped-wdw-disabled', { key: requestedKey, section: requestedSection || null });
+    await endRun('skipped-wdw-disabled');
     return res.status(200).json({ ok: true, skipped: 'wdw-builds-disabled', key: requestedKey, section: requestedSection || null });
   }
 
+  // Sweep mode: the ~08:00Z second cron entry. See runSweep() above.
+  if (sweepMode) {
+    try {
+      const sweep = await runSweep(apiKey);
+      const failed = sweep.failures.length > 0;
+      await endRun(failed ? 'fail' : 'ok', { sweep: { retentionDeleted: sweep.retentionDeleted, skippedInFlight: sweep.skippedInFlight, deferred: sweep.deferred } });
+      return res.status(failed ? 500 : 200).json({ ok: !failed, sweep, ts: new Date().toISOString() });
+    } catch (e) {
+      await endRun('fail', { error: e.message });
+      return res.status(500).json({ ok: false, sweep: true, error: e.message });
+    }
+  }
+
   if(requestedKey && (requestedKey.includes('_dl_') || requestedKey.includes('_wdw_')) && requestedSection) {
-    if(!VALID_KEYS.includes(requestedKey)) return res.status(400).json({error:'Invalid key'});
+    if(!VALID_KEYS.includes(requestedKey)) { await endRun('error', { error: 'Invalid key' }); return res.status(400).json({error:'Invalid key'}); }
     try {
       const result = await buildSingleSection(requestedKey, requestedSection, apiKey);
+      await endRun('ok');
       return res.status(200).json({ok:true, ...result, ts:new Date().toISOString()});
     } catch(e) {
       await recordCacheVerdict({ key: requestedKey, section: requestedSection, via: 'section', outcome: 'fail', error: e.message });
+      await endRun('fail', { error: e.message });
       return res.status(500).json({ok:false, section:requestedSection, error:e.message});
     }
   }
@@ -1901,8 +2253,10 @@ export default async function handler(req, res) {
     try {
       const fanout = await buildAllSections(requestedKey, apiKey, { force });
       if (fanout.failed > 0) console.error('[cron-cache] FAILED SECTIONS:', JSON.stringify(fanout.errors));
+      await endRun(fanout.failed > 0 ? 'fail' : 'ok', { fanout: { built: fanout.built, skipped: fanout.skipped, failed: fanout.failed } });
       return res.status(fanout.failed > 0 ? 500 : 200).json({ ok: fanout.failed === 0, fanout, ts: new Date().toISOString() });
     } catch(e) {
+      await endRun('fail', { error: e.message });
       return res.status(500).json({ ok:false, key:requestedKey, error:e.message });
     }
   }
@@ -1935,5 +2289,6 @@ export default async function handler(req, res) {
 
   const anyFailed = errors.length > 0;
   if (anyFailed) console.error('[cron-cache] FAILED KEYS:', JSON.stringify(errors));
+  await endRun(anyFailed ? 'fail' : 'ok', { keys: legacyKeys });
   return res.status(anyFailed ? 500 : 200).json({ok:!anyFailed,results,errors,ts:new Date().toISOString()});
 };

@@ -76,8 +76,19 @@ function stored(pathname) {
 }
 
 function verdictsFor(key) {
-  const v = stored('twize/cache_verdicts.json');
-  return Array.isArray(v) ? v.filter((e) => e.key === key) : [];
+  // Verdicts are write-once records under twize/verdicts/ since the Dec
+  // 2026 store rework (the old cache_verdicts.json array is frozen).
+  // Only 'verdict'-type records count here -- start/end heartbeat
+  // records share the run folder but are not build verdicts.
+  const out = [];
+  for (const [pathname, e] of globalThis.__blobState.blobs) {
+    if (!pathname.startsWith('twize/verdicts/')) continue;
+    try {
+      const rec = JSON.parse(e.body);
+      if (rec && rec.type === 'verdict' && rec.key === key) out.push(rec);
+    } catch (err) { /* not a record body */ }
+  }
+  return out;
 }
 
 function searchBlocks(n, withCapError) {
@@ -127,8 +138,9 @@ test('static: exactly one Anthropic call site, every web_search def carries max_
   for (const line of defs) assert.ok(line.includes('max_uses'), 'web_search def without max_uses: ' + line);
 });
 
-test('static: budgets -- events 4000, dining 16000', () => {
-  assert.match(SRC, /events_intel:\{[^}]*maxTokens:4000\}/);
+test('static: budgets -- events 16000, dining 16000', () => {
+  assert.match(SRC, /events_intel:\{[^}]*maxTokens:16000\}/);
+  assert.match(SRC, /dining_intel:\{[^}]*maxTokens:16000\}/);
   assert.match(SRC, /dining_intel_dl:\{[\s\S]*?maxTokens:16000\}/);
 });
 
@@ -138,7 +150,7 @@ test('events: a normal response stores, and the shipped request is capped at the
   const res = await runKey('events_intel');
   assert.equal(res.statusCode, 200, JSON.stringify(res.body));
   assert.equal(anthropicRequests.length, 1);
-  assert.equal(anthropicRequests[0].max_tokens, 4000);
+  assert.equal(anthropicRequests[0].max_tokens, 16000);
   assert.equal(anthropicRequests[0].tools[0].max_uses, 6);
   const blob = stored('twize/events_intel.json');
   assert.ok(blob && typeof blob.data === 'string' && blob.data.includes('Oogie Boogie Bash'));
@@ -163,7 +175,7 @@ test('events: the Nov 1 shape (max_tokens, searches, no text) fails loud and sto
 
 // ---- dining -------------------------------------------------------------------
 test('events: a LONG truncated answer is rejected before the put (truncation extension)', async () => {
-  // At the raised 4000 budget a max_tokens answer easily clears the length
+  // At the raised 16000 budget a max_tokens answer easily clears the length
   // floor -- without the guard it would store silently as a good build.
   reset([resp([...searchBlocks(5), { type: 'text', text: EVENTS_PROSE }], 'max_tokens', 5)]);
   const res = await runKey('events_intel');
