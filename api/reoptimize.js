@@ -5,6 +5,7 @@ import { list } from '@vercel/blob';
 // sites (post-generation, this endpoint's post-check, the /api/trip save
 // seam). scaffold.js is import-free, so this adds no cycle.
 import { verifyAnchorDay, buildCatalogIndex, parseCatalogVenues, correctVenueServices, closedNamesFromProse, parseReservationEntry } from './scaffold.js';
+import { LIMITED_TIME_CARD_NOTE } from './lib/roster.js';
 
 // --- Registry-backed trip-code validation (Oct 2026 lockdown) ---
 // A trip code is valid only if it was actually issued (present in the trip
@@ -174,8 +175,12 @@ function buildCharacterContext(charIntel, maxChars) {
     if (!characters.length) return null;
     const lines = [];
     for (const c of characters) {
+          // Owned roster (api/lib/roster.js, Claude msg 230): a suspended
+          // meet does not exist for consumers -- never present it, even as
+          // a conflict window. Limited-time meets carry their card note.
+          if (!c || c.status === 'suspended') continue;
           const windows = Array.isArray(c.typicalWindows) ? c.typicalWindows.join(', ') : (c.typicalWindows || '');
-          lines.push('- ' + c.name + ' | ' + (c.location || '') + ' | Windows: ' + windows + ' | Typical wait: ' + (c.typicalWait || 0) + ' min');
+          lines.push('- ' + c.name + ' | ' + (c.location || '') + ' | Windows: ' + windows + ' | Typical wait: ' + (c.typicalWait || 0) + ' min' + (c.limitedTime ? ' | ' + LIMITED_TIME_CARD_NOTE : ''));
     }
     const body = lines.join('\n');
     const full = 'CHARACTER INTEL (from cache --- do not fabricate):\nDisclaimer: ' + disclaimer + '\n\nCharacter windows to avoid conflicts:\n' + body;

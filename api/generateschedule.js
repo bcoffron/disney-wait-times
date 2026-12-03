@@ -2,6 +2,7 @@
 // Routes generateFromSetup and aiChooseRides through Vercel with new two-cache section injection
 import { list } from '@vercel/blob';
 import { normalizeCloseMin } from './lib/park-hours.js';
+import { characterCoversAnyDate, LIMITED_TIME_CARD_NOTE } from './lib/roster.js';
 
 // --- Registry-backed trip-code validation (Oct 2026 lockdown) ---
 // A trip code is valid only if it was actually issued (present in the trip
@@ -257,15 +258,22 @@ function buildCharacterContext(charIntel, tripConfig, maxChars) {
     const priority = pref.priority || 'niceToHave';
     if (priority === 'skip') return null;
     const categories = pref.categories || null;
-    let filtered = characters;
+    // Owned roster gate (api/lib/roster.js, Claude msg 230): suspended
+    // meets are never shown to the model, and a limited-time meet is shown
+    // only when its [since, verifyBy] window covers at least one day of
+    // this trip. The empty-filter fallback draws from the roster-filtered
+    // list too, so it can never resurrect a suspended or expired meet.
+    const _tripDates = (tripConfig && Array.isArray(tripConfig.days)) ? tripConfig.days.map(d => d && d.date).filter(Boolean) : [];
+    const rosterFiltered = characters.filter(c => c && characterCoversAnyDate(c, _tripDates));
+    let filtered = rosterFiltered;
     if (categories && Array.isArray(categories) && categories.length > 0) {
-          filtered = characters.filter(c => categories.includes(c.category));
+          filtered = rosterFiltered.filter(c => categories.includes(c.category));
     }
-    if (!filtered.length) filtered = characters.slice(0, 20);
+    if (!filtered.length) filtered = rosterFiltered.slice(0, 20);
     const lines = [];
     for (const c of filtered) {
           const windows = Array.isArray(c.typicalWindows) ? c.typicalWindows.join(', ') : (c.typicalWindows || '');
-          lines.push('- ' + c.name + ' | ' + (c.location || '') + ' | Windows: ' + windows + ' | Typical wait: ' + (c.typicalWait || 0) + ' min' + (c.vipAccessible ? ' | VIP skip-line eligible' : ''));
+          lines.push('- ' + c.name + ' | ' + (c.location || '') + ' | Windows: ' + windows + ' | Typical wait: ' + (c.typicalWait || 0) + ' min' + (c.vipAccessible ? ' | VIP skip-line eligible' : '') + (c.limitedTime ? ' | ' + LIMITED_TIME_CARD_NOTE : ''));
     }
     const body = lines.join('\n');
     const full = 'CHARACTER INTEL (from cache --- do not fabricate):\nDisclaimer: ' + disclaimer + '\n\nAvailable characters matching trip preferences:\n' + body;
@@ -604,7 +612,7 @@ console.log('[generateschedule] allUsedDining (cross-day dedup):', JSON.stringif
               const _ci = await getCharacterIntel();
               if (_ci && Array.isArray(_ci.characters) && _ci.characters.length) {
                 const _meetParks = [_park].concat((_day.intent && _day.intent.hop && _day.intent.hop.toPark) ? [_day.intent.hop.toPark] : []);
-                _charMeet = pickCharacterMeet(_ci.characters, _cp.categories || [], _meetParks, Array.isArray(_cfg._priorCharacters) ? _cfg._priorCharacters : [], landToPark);
+                _charMeet = pickCharacterMeet(_ci.characters, _cp.categories || [], _meetParks, Array.isArray(_cfg._priorCharacters) ? _cfg._priorCharacters : [], landToPark, _day.date || null);
                 // Character priority (Tier 3): the skeleton slot carries the
                 // priority so niceToHave meets seat opportunistically only.
                 if (_charMeet) _charMeet.priority = _cp.priority || 'niceToHave';
