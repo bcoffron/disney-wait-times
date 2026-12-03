@@ -1,6 +1,10 @@
 // api/schedule-engine.js
-// Pure schedule physics functions — no imports, no network, fully unit-testable.
+// Pure schedule physics functions — no network, fully unit-testable. The
+// only import is the shared park-hours parse (api/lib/park-hours.js),
+// itself pure: every park-hours consumer parses through it (Claude
+// msg 228 item 4), this module included.
 // ESM module (package.json "type":"module"). Verify with: node --check api/schedule-engine.js
+import { normalizeCloseMin } from './lib/park-hours.js';
 
 // ---------------------------------------------------------------------------
 // parseHourMin
@@ -49,20 +53,23 @@ export function parseParkHoursForDate(parkHoursArray, dayIndex) {
     if (!raw || typeof raw !== 'string') return { openMin: 0, closeMin: 0 };
     // Split on 2+ spaces or " - " separator
     const parts = raw.trim().split(/\s{2,}|\s+-\s+/).map(s => s.trim()).filter(s => s.length > 0);
+    let openMin, closeRawMin;
     if (parts.length < 2) {
       // Try splitting on single space boundary between AM/PM and next digit
       // e.g. "8:00 AM 10:00 PM" — fallback: match all time tokens
       const tokens = raw.match(/(\d{1,2}:\d{2}\s*(?:AM|PM))/gi);
       if (!tokens || tokens.length < 2) return { openMin: 0, closeMin: 0 };
-      return {
-        openMin:  parseHourMin(tokens[0]),
-        closeMin: parseHourMin(tokens[tokens.length - 1])
-      };
+      openMin = parseHourMin(tokens[0]);
+      closeRawMin = parseHourMin(tokens[tokens.length - 1]);
+    } else {
+      openMin = parseHourMin(parts[0]);
+      closeRawMin = parseHourMin(parts[parts.length - 1]);
     }
-    return {
-      openMin:  parseHourMin(parts[0]),
-      closeMin: parseHourMin(parts[parts.length - 1])
-    };
+    // Shared rule (api/lib/park-hours.js): a close at or before the open
+    // is after midnight. parseHourMin's "12:00 AM" -> 1440 case is the
+    // midnight instance; this carries a "1:00 AM" close to 1500 instead
+    // of 60, which read as a park that closed before it opened.
+    return { openMin, closeMin: normalizeCloseMin(openMin, closeRawMin) };
   }
 
   return {

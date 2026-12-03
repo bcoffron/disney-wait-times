@@ -2663,10 +2663,15 @@ function ptFinishAfterHours(tripConfig, d, totalDays) {
     // parkHours array ptFinish populated out of the park_hours_intel cache
     // before generation: one entry per day, { dl: "8:00 AM  12:00 AM",
     // dca: ... } as 12-hour strings. The END park governs when the day
-    // hops (finalPark). A midnight close ("12:00 AM") is 1440. Returns
-    // null when hours are unknown for the day -- the shared validator
-    // treats unknown as NOT complete, so the day parks on the failure
-    // line below instead of saving unchecked.
+    // hops (finalPark). The close is read under the shared park-hours
+    // rule (server home: api/lib/park-hours.js; mirrored here because
+    // this page cannot import it, and pinned to the same fixture
+    // outcomes by test/park-hours-midnight.test.mjs): a close at or
+    // before the open is AFTER midnight — "12:00 AM" is 1440, a
+    // "1:00 AM" close (New Year's Eve) is 1500. Returns null when hours
+    // are unknown for the day -- the shared validator treats unknown as
+    // NOT complete, so the day parks on the failure line below instead
+    // of saving unchecked.
     function _closeMinutesFor(parkName) {
       var ph = (tripConfig && tripConfig.parkHours) || null;
       var rec = ph && ph[idx];
@@ -2675,13 +2680,19 @@ function ptFinishAfterHours(tripConfig, d, totalDays) {
       if (!key || !rec[key]) return null;
       var parts = String(rec[key]).trim().split(/\s+/);
       if (parts.length < 2) return null;
-      var hm = parts[parts.length - 2].split(':');
-      var hh = parseInt(hm[0], 10);
-      var mm = parseInt(hm[1] || '0', 10);
-      if (isNaN(hh) || isNaN(mm)) return null;
-      hh = hh % 12; if (/pm/i.test(parts[parts.length - 1])) hh += 12;
-      var mins = hh * 60 + mm;
-      return mins === 0 ? 1440 : mins;
+      function _clock(tok, mer) {
+        var q = String(tok).split(':');
+        var hh = parseInt(q[0], 10);
+        var mm = parseInt(q[1] || '0', 10);
+        if (isNaN(hh) || isNaN(mm)) return null;
+        hh = hh % 12; if (/pm/i.test(mer || '')) hh += 12;
+        return hh * 60 + mm;
+      }
+      var openMins = _clock(parts[0], parts[1]);
+      var mins = _clock(parts[parts.length - 2], parts[parts.length - 1]);
+      if (mins === null) return null;
+      if (openMins !== null && mins <= openMins) mins += 1440;
+      return mins;
     }
     // Honest failure at the day's own progress line (Claude Q3): retry
     // this day, or continue without it -- the carry-forward guard in

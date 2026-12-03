@@ -1,6 +1,7 @@
 // api/generateschedule.js
 // Routes generateFromSetup and aiChooseRides through Vercel with new two-cache section injection
 import { list } from '@vercel/blob';
+import { normalizeCloseMin } from './lib/park-hours.js';
 
 // --- Registry-backed trip-code validation (Oct 2026 lockdown) ---
 // A trip code is valid only if it was actually issued (present in the trip
@@ -518,7 +519,13 @@ console.log('[generateschedule] allUsedDining (cross-day dedup):', JSON.stringif
               let o = /noon/i.test(f[3]) ? 720 : (/midnight/i.test(f[3]) ? 0 : _sMin(f[1], f[2], f[3]));
               let c = /midnight/i.test(l[3]) ? 1440 : (/noon/i.test(l[3]) ? 720 : _sMin(l[1], l[2], l[3]));
               if (c === 0) c = 1440;
-              return { openMin: o, closeMin: c };
+              // Shared rule (api/lib/park-hours.js, Claude msg 228 item 4):
+              // a close at or before the open is after midnight. The
+              // c===0 case above is its midnight instance; this is what
+              // carries a "1:00 AM" close (New Year's Eve) to 1500
+              // instead of leaving it at 60 -- before the day's open,
+              // which collapsed the scaffold horizon to the morning.
+              return { openMin: o, closeMin: normalizeCloseMin(o, c) };
             }
             return null;
           };
