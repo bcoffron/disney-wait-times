@@ -1,8 +1,12 @@
 // Tests for the Dec 2026 cache reliability pass (Claude msg 228 items
 // 1-3, rescoped by the Nov 29 root-cause report):
-//  - heartbeat: a start record is the invocation's FIRST act, before any
-//    gate; every gate decision (auth, run cap) writes its own verdict;
-//    every exit path writes an end record.
+//  - heartbeat (order per Claude msg 234, correcting msg 228 item 1):
+//    auth comes first -- an unauthenticated invocation writes NO record
+//    at all (a pre-auth start record could be forged by anyone calling
+//    the endpoint); an authenticated invocation writes its start record
+//    immediately after auth, before any other gate; every later gate
+//    decision (run cap, ...) writes its own verdict; every exit path
+//    writes an end record.
 //  - verdict store: write-once records at
 //    twize/verdicts/<YYYY-MM-DD>/<leg>/<runId>/<seq>-<kind>.json; the old
 //    cache_verdicts.json is never written again.
@@ -103,18 +107,16 @@ const AUTH = { authorization: 'Bearer test-secret' };
 
 // ---- heartbeat + gates ------------------------------------------------------
 
-test('heartbeat precedes gates: an unauthenticated invocation still writes start, gate-auth, end', async () => {
+test('auth first (msg 234): an unauthenticated invocation writes NO verdict records at all', async () => {
   reset([]);
   const res = mockRes();
   await handler({ method: 'GET', headers: {}, query: {} }, res);
   assert.equal(res.statusCode, 401);
-  const recs = allRecords().sort((a, b) => a.seq - b.seq);
-  assert.deepEqual(recs.map((r) => r.kind), ['start', 'gate-auth', 'end']);
-  assert.ok(recs.every((r) => r.runId === recs[0].runId), 'one run folder');
-  assert.equal(recs[0].rec.commit, 'test-commit-sha', 'start record carries the commit SHA');
-  assert.equal(recs[0].rec.key, null);
-  assert.equal(recs[1].rec.outcome, 'auth-fail');
-  assert.equal(recs[2].rec.outcome, 'auth-fail');
+  // No start, no gate-auth, no end: a pre-auth record could be forged by
+  // anyone who can reach the endpoint, so an auth failure is a [SECURITY]
+  // log line only and leaves the record store untouched.
+  assert.deepEqual(allRecords(), [], 'an unauthenticated invocation must leave zero verdict records');
+  assert.equal([...globalThis.__blobState.blobs.keys()].filter((p) => p.startsWith('twize/verdicts/')).length, 0);
   assert.equal(globalThis.__blobState.blobs.has('twize/cache_verdicts.json'), false, 'old verdict file never written');
 });
 
@@ -134,6 +136,10 @@ test('run-cap abort writes a gate verdict carrying the count, and builds nothing
   const end = allRecords().find((r) => r.kind === 'end');
   assert.equal(end.rec.outcome, 'cap-abort');
   assert.equal(end.rec.runCount, 7, 'end record carries the cap count the run saw');
+  // Authenticated runs still write start before any gate verdict (msg 234
+  // moves the heartbeat after auth, not after the gates).
+  const kinds = allRecords().sort((a, b) => a.seq - b.seq).map((r) => r.kind);
+  assert.deepEqual(kinds, ['start', 'gate-run-cap', 'end']);
 });
 
 test('verdict records are write-once shaped and a clean run closes with an end record', async () => {

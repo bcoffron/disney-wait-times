@@ -1,6 +1,6 @@
 import { put, list, del } from '@vercel/blob';
 import { canonicalParkTime as normalizeParkHoursTime, parkDayMinutes } from './lib/park-hours.js';
-import { rosterDiningFloor, mergeRosterIntoDiningVenues, mergeRosterIntoCatalogVenues, mergeRosterIntoCharacters } from './lib/roster.js';
+import { mergeRosterIntoDiningVenues, mergeRosterIntoCatalogVenues, mergeRosterIntoCharacters, rosterNameKey, rosterParkVenues, staleVenueMarker } from './lib/roster.js';
 
 const SOURCE_AUTHORITY = `
 VERIFIED SOURCES -- use in priority order. Last 2 years only.
@@ -630,7 +630,9 @@ async function blobStore(key, cacheData) {
 // CACHE VERDICT STORE (Dec 2026; Claude msg 228 item 2, replacing the
 // Oct 22, 2026 single-file record): every build attempt -- fan-out,
 // &section=, &key= legacy; forced or freshness-driven -- writes verdict
-// records, and every invocation writes a heartbeat (see beginRun). Until
+// records, and every authenticated invocation writes a heartbeat (see
+// beginRun -- written immediately AFTER auth per Claude msg 234, so an
+// unauthenticated call cannot forge run records). Until
 // Nov 2026 the record was one rolling blob, twize/cache_verdicts.json,
 // maintained by read-modify-write on a 200-entry array. That store
 // provably lost entries -- Nov 13 (a DINING_CLOSURES ok whose build is
@@ -660,7 +662,10 @@ async function blobStore(key, cacheData) {
 // {type:'verdict', ts, key, section, via ('fanout'|'section'|'legacy'),
 // outcome ('ok'|'fail'|'empty-output'|'skipped-fresh'), bytes,
 // webSearchRequests, model, error, note, stopReason, blockTypes,
-// attempts, outputTokens, counts, runId, leg, mode, catchUp, commit}.
+// attempts, outputTokens, counts, carriedForward, runId, leg, mode,
+// catchUp, commit}. carriedForward names the venues a dining/catalog
+// build carried forward from the last good catalog (Claude msg 232) --
+// the monthly location watch adjudicates that list.
 // The diagnostic fields (stopReason/blockTypes/attempts/maxUsesExceeded/
 // outputTokens) attach from the most recent model call (lastCallDiag)
 // to 'fail'/'empty-output' entries, so an unusable model response is
@@ -671,6 +676,7 @@ const VERDICT_RETENTION_DAYS = 30;
 const CACHE_BUILD_MODEL = 'claude-sonnet-5-5';
 let lastCallUsage = null; // usage of the most recent callClaude() call
 let lastCallDiag = null; // {stopReason, blockTypes, attempts} of the most recent model call (any builder)
+let lastCatalogCarriedForward = []; // venue names the most recent buildCatalogVenues carried forward (read by the CATALOG verdict)
 
 // The active invocation's run context, created by beginRun() as the
 // handler's first act. Builders invoked outside the handler (unit tests,
@@ -714,10 +720,12 @@ async function writeVerdictRecord(run, kind, payload) {
   return path;
 }
 
-// HEARTBEAT (Claude msg 228 item 1): the start record is the invocation's
-// very first act, written before any auth result is acted on and before
-// any gate, and carries the commit SHA, the requested key/section, and
-// the invocation source. endRun() closes the run on every exit path.
+// HEARTBEAT (Claude msg 228 item 1; order corrected by msg 234): the
+// start record is written immediately AFTER auth succeeds -- still ahead
+// of every other gate -- and carries the commit SHA, the requested
+// key/section, and the invocation source. An unauthenticated invocation
+// writes no record at all (see the handler). endRun() closes the run on
+// every exit path.
 async function beginRun(info) {
   const nowIso = new Date().toISOString();
   activeRun = {
@@ -748,9 +756,10 @@ async function endRun(outcome, detail) {
     durationMs: Date.now() - new Date(run.startedAt).getTime(),
   }, detail || {}));
 }
-// A verdict for a gate decision (auth failure, run-cap abort, WDW skip,
-// fanout deferral): before this pass the cap abort and the budget
-// deferral were the two silent exits in the invocation path.
+// A verdict for a gate decision (run-cap abort, WDW skip, fanout
+// deferral): before this pass the cap abort and the budget deferral were
+// the two silent exits in the invocation path. (Auth failure is NOT a
+// gate verdict since msg 234: it precedes the run and writes nothing.)
 async function recordGateVerdict(gate, outcome, detail) {
   const run = ensureRun(detail);
   await writeVerdictRecord(run, 'gate-' + gate, Object.assign({
@@ -794,7 +803,8 @@ async function recordCacheVerdict(entry) {
       attempts: (typeof entry.attempts === 'number') ? entry.attempts : ((diag && typeof diag.attempts === 'number') ? diag.attempts : null),
       maxUsesExceeded: (diag && typeof diag.maxUsesExceeded === 'number') ? diag.maxUsesExceeded : null,
       outputTokens: (typeof entry.outputTokens === 'number') ? entry.outputTokens : ((diag && typeof diag.outputTokens === 'number') ? diag.outputTokens : null),
-      counts: (entry.counts && typeof entry.counts === 'object') ? entry.counts : null
+      counts: (entry.counts && typeof entry.counts === 'object') ? entry.counts : null,
+      carriedForward: Array.isArray(entry.carriedForward) ? entry.carriedForward.map(String).slice(0, 50) : null
     };
     const kind = entry.kind || (entry.section ? 'section-' + entry.section : (entry.key ? 'section-' + entry.key : 'verdict'));
     await writeVerdictRecord(run, kind, full);
@@ -1178,7 +1188,33 @@ function venueIdFromName(name) {
   return normalizeName(name).replace(/ /g, '_').replace(/[^a-z0-9_]/g, '');
 }
 
+// 'YYYY-MM-DD' from an ISO string / epoch ms / Date, or null.
+function ymdOf(v) {
+  if (v == null) return null;
+  const d = new Date(v);
+  return isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
+}
+
+// The last good stored CATALOG section for a sectioned key (venues + the
+// date that catalog was built), or null when none exists. Read by
+// buildCatalogVenues' carry-forward; the blob still holds the pre-build
+// state at build time in both dispatch modes (fan-out writes once at the
+// end; write-through merges after the section builds).
+async function readStoredCatalogVenues(cacheKey) {
+  const { blobs } = await list({ prefix: 'twize/' + cacheKey + '.json' });
+  if (!blobs || !blobs.length) return null;
+  const blob = blobs.sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt))[0];
+  const raw = await (await fetch(blob.downloadUrl || blob.url)).json();
+  const data = (raw && raw.data && raw.data.sections) ? raw.data : raw;
+  const cat = data && data.sections && data.sections.CATALOG;
+  if (!cat || !Array.isArray(cat.venues)) return null;
+  const meta = data.section_meta && data.section_meta.CATALOG;
+  const asOf = ymdOf(meta && meta.built_at) || ymdOf(blob.uploadedAt) || new Date().toISOString().slice(0, 10);
+  return { venues: cat.venues, asOf };
+}
+
 async function buildCatalogVenues(cacheKey) {
+  lastCatalogCarriedForward = [];
   // Read dining_intel_dl blob
   let diningData = null;
   try {
@@ -1267,7 +1303,65 @@ async function buildCatalogVenues(cacheKey) {
   if (rosterMerge.applied.length) console.log('[CATALOG] buildCatalogVenues: roster pins applied: ' + rosterMerge.applied.join(', '));
   if (rosterMerge.injected.length) console.log('[CATALOG] buildCatalogVenues: roster venues injected: ' + rosterMerge.injected.join(', '));
 
-  return rosterMerge.venues;
+  const finalVenues = rosterMerge.venues;
+
+  // Stale propagation (Claude msg 232): a venue the dining source itself
+  // carries as stale -- a roster-restored nine entry the roster supplied,
+  // or a dining carry-forward entry -- keeps its marker in the catalog,
+  // so both stored lists treat not-current data uniformly. The dining
+  // text lines carry no marker; the dining blob's structured venues
+  // array is the marker channel, and it is already fetched above.
+  if (diningData && Array.isArray(diningData.venues)) {
+    const staleByKey = new Map();
+    for (const dv of diningData.venues) {
+      if (dv && dv.name && dv.stale && dv.stale.asOf) staleByKey.set(rosterNameKey(dv.name), dv.stale);
+    }
+    if (staleByKey.size) {
+      for (const v of finalVenues) {
+        if (v && v.name && !v.stale) {
+          const m = staleByKey.get(rosterNameKey(v.name));
+          if (m) v.stale = { asOf: m.asOf, reason: m.reason };
+        }
+      }
+    }
+  }
+
+  // Set-based carry-forward (Claude msg 232): a count cannot catch a
+  // source that drops five venues and adds five others. Any venue in the
+  // last good catalog that is missing from the new build and is NOT
+  // roster-owned is carried forward with its last-known data, marked
+  // stale as of the last good catalog build, and named via
+  // lastCatalogCarriedForward in the CATALOG verdict record for the
+  // monthly location watch. Roster venues are never carried (the roster
+  // merge above already guarantees them), and retired/renamed venues --
+  // human decisions -- are never resurrected. Best-effort: a failed read
+  // carries nothing and never blocks the build.
+  try {
+    const prev = await readStoredCatalogVenues(cacheKey);
+    if (prev && prev.venues.length) {
+      const have = new Set(finalVenues.map(v => rosterNameKey(v && v.name)));
+      const rosterKeys = new Set(rosterParkVenues().map(r => rosterNameKey(r.name)));
+      const carried = [];
+      for (const old of prev.venues) {
+        if (!old || !old.name) continue;
+        const k = rosterNameKey(old.name);
+        if (have.has(k) || rosterKeys.has(k)) continue;
+        const nameLc = String(old.name).toLowerCase();
+        if (DINING_RETIRED_NAMES.some(r => nameLc.indexOf(r) !== -1)) continue;
+        const v = Object.assign({}, old);
+        if (!(v.stale && v.stale.asOf)) v.stale = staleVenueMarker(prev.asOf, 'carry-forward');
+        finalVenues.push(v);
+        have.add(k);
+        carried.push(old.name);
+      }
+      if (carried.length) {
+        lastCatalogCarriedForward = carried;
+        console.log('[CATALOG] buildCatalogVenues: carried forward ' + carried.length + ' venues missing from the new source, marked stale: ' + carried.join(', '));
+      }
+    }
+  } catch (e) { console.log('[CATALOG] buildCatalogVenues: carry-forward skipped (' + e.message + ')'); }
+
+  return finalVenues;
 }
 
 function buildCatalogAttractions() {
@@ -1511,7 +1605,7 @@ async function buildSingleSection(cacheKey, sectionName, apiKey, opts) {
     // Do NOT touch the blob here -- per-section read-modify-write against the
     // CDN-cached blob URL is racy and a stale read silently drops
     // previously-written sections and their section_meta.
-    await recordCacheVerdict({ key: cacheKey, section: sectionName, via: 'fanout', outcome: sectionDataIsEmpty(sectionData) ? 'empty-output' : 'ok', bytes: JSON.stringify(sectionData).length, webSearchRequests: lastCallSearches(), outputTokens: (lastCallUsage && typeof lastCallUsage.output_tokens === 'number') ? lastCallUsage.output_tokens : null, counts: _counts });
+    await recordCacheVerdict({ key: cacheKey, section: sectionName, via: 'fanout', outcome: sectionDataIsEmpty(sectionData) ? 'empty-output' : 'ok', bytes: JSON.stringify(sectionData).length, webSearchRequests: lastCallSearches(), outputTokens: (lastCallUsage && typeof lastCallUsage.output_tokens === 'number') ? lastCallUsage.output_tokens : null, counts: _counts, carriedForward: sectionName === 'CATALOG' ? lastCatalogCarriedForward : null });
     return { section: sectionName, length: text.length, sectionData, sample: _sample, counts: _counts };
   }
 
@@ -1565,7 +1659,7 @@ async function buildSingleSection(cacheKey, sectionName, apiKey, opts) {
 
   await blobStore(cacheKey, cacheData);
 
-  await recordCacheVerdict({ key: cacheKey, section: sectionName, via: 'section', outcome: sectionDataIsEmpty(sectionData) ? 'empty-output' : 'ok', bytes: JSON.stringify(sectionData).length, webSearchRequests: lastCallSearches() });
+  await recordCacheVerdict({ key: cacheKey, section: sectionName, via: 'section', outcome: sectionDataIsEmpty(sectionData) ? 'empty-output' : 'ok', bytes: JSON.stringify(sectionData).length, webSearchRequests: lastCallSearches(), carriedForward: sectionName === 'CATALOG' ? lastCatalogCarriedForward : null });
   return {
     section:sectionName,
     length:text.length,
@@ -1577,14 +1671,30 @@ async function buildSingleSection(cacheKey, sectionName, apiKey, opts) {
 // Shrinkage floor for the dining guard below (item34): a rebuild yielding
 // fewer venues than this is a partial list, whatever its stop_reason. The
 // reference cannot be the stored blob -- after the Nov 1, 2026 overwrite it
-// is empty and would pass anything. The floor is no longer a hard-coded
-// constant here: it is computed by the OWNED ROSTER module (Claude msg 230:
-// anchor the shrink check to the roster, not to a fixed number) as the
-// roster's size plus its recorded harvest baseline, so every venue added
-// to or restored in the roster raises the floor automatically. Today's
-// value is unchanged (30). The truncation guard (stop_reason=max_tokens
-// rejects outright) is unchanged and remains the primary tail-loss net.
-const DINING_MIN_VENUES = rosterDiningFloor();
+// is empty and would pass anything. FIXED FLOOR (Claude msg 232, replacing
+// the msg-230 roster-anchored derivation): 25, applied to the harvest's
+// OWN count BEFORE the roster merge -- the last recorded healthy harvest
+// was ~31 venues, so 25 sits below normal model variance while a gross
+// failure (the suite's 20-venue truncation case) still fails. The floor
+// is deliberately decoupled from the roster: roster growth must not raise
+// a harvest guard. Completeness against silent single-venue drops is the
+// set-based carry-forward's job (below, and in buildCatalogVenues), not a
+// count's. The truncation guard (stop_reason=max_tokens rejects outright)
+// is unchanged and remains the primary tail-loss net.
+const DINING_MIN_VENUES = 25;
+
+// The last good stored dining payload's venues + the date that list was
+// built, or null. Read by buildDiningDL's carry-forward (before the put
+// overwrites the blob).
+async function readStoredDiningVenues(key) {
+  const { blobs } = await list({ prefix: 'twize/' + key + '.json' });
+  if (!blobs || !blobs.length) return null;
+  const blob = blobs.sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt))[0];
+  const raw = await (await fetch(blob.downloadUrl || blob.url)).json();
+  if (!raw || !Array.isArray(raw.venues)) return null;
+  const asOf = ymdOf(raw._meta && raw._meta.built_at) || ymdOf(raw.ts) || ymdOf(blob.uploadedAt) || new Date().toISOString().slice(0, 10);
+  return { venues: raw.venues, asOf };
+}
 
 async function buildDiningDL(key, apiKey) {
   const p = LEGACY_PROMPTS['dining_intel_dl'];
@@ -1618,9 +1728,41 @@ async function buildDiningDL(key, apiKey) {
   // harvest can no longer drop an operating venue the roster owns (the
   // item-35 nine) and Bountiful Valley Brews enters marked never_meal.
   // Runs AFTER the validation above, which judges the raw harvest against
-  // the roster-anchored floor.
+  // the fixed floor -- the order matters (msg 232): checked after the
+  // merge, roster entries would pad a shrunken harvest past the guard.
   const venues = mergeRosterIntoDiningVenues(harvestedVenues);
   if (venues.length !== harvestedVenues.length) console.log('[cache] dining_intel_dl: roster merge added ' + (venues.length - harvestedVenues.length) + ' venues (harvest ' + harvestedVenues.length + ' -> stored ' + venues.length + ')');
+  // Set-based carry-forward (Claude msg 232): the count floor cannot
+  // catch a harvest that drops five venues and adds five others. Any
+  // venue in the last good stored list that is missing from the new list
+  // and is NOT roster-owned is carried forward with its last-known data,
+  // marked stale as of the last good build, and named in the verdict
+  // record so the monthly location watch can adjudicate it (confirm the
+  // closure, or add it to the roster -- venues leave the list by human
+  // decision, not by model omission). Retired/renamed venues pass through
+  // filterDiningVenues and are never resurrected. Best-effort: a failed
+  // read of the last good blob carries nothing and never blocks the
+  // build. (A force=1 run deletes the stored blob before building, so it
+  // carries nothing -- the scheduled path is the guard's home.)
+  const carriedForward = [];
+  try {
+    const prev = await readStoredDiningVenues(key);
+    if (prev && prev.venues.length) {
+      const have = new Set(venues.map(v => rosterNameKey(v && v.name)));
+      const rosterKeys = new Set(rosterParkVenues().map(r => rosterNameKey(r.name)));
+      for (const old of filterDiningVenues(prev.venues)) {
+        if (!old || !old.name) continue;
+        const k = rosterNameKey(old.name);
+        if (have.has(k) || rosterKeys.has(k)) continue;
+        const v = Object.assign({}, old);
+        if (!(v.stale && v.stale.asOf)) v.stale = staleVenueMarker(prev.asOf, 'carry-forward');
+        venues.push(v);
+        have.add(k);
+        carriedForward.push(old.name);
+      }
+      if (carriedForward.length) console.log('[cache] dining_intel_dl: carried forward ' + carriedForward.length + ' venues missing from the harvest, marked stale: ' + carriedForward.join(', '));
+    }
+  } catch (e) { console.log('[cache] dining_intel_dl: carry-forward skipped (' + e.message + ')'); }
   const dataStr = venues.map(function(v){
     var diet = [];
     if(v.veg) diet.push('VEG:'+v.veg);
@@ -1641,8 +1783,8 @@ async function buildDiningDL(key, apiKey) {
   const blob = await put('twize/'+key+'.json', JSON.stringify(diningPayload), {
     access:'public', addRandomSuffix:false, contentType:'application/json', allowOverwrite:true
   });
-  await recordCacheVerdict({ key, via: 'legacy', outcome: 'ok', bytes: JSON.stringify(diningPayload).length, webSearchRequests: lastCallSearches(), note: 'venues=' + venues.length });
-  return { key, length: dataStr.length, venues: venues.length, stripped: rawVenues.length - harvestedVenues.length };
+  await recordCacheVerdict({ key, via: 'legacy', outcome: 'ok', bytes: JSON.stringify(diningPayload).length, webSearchRequests: lastCallSearches(), note: 'venues=' + venues.length, carriedForward });
+  return { key, length: dataStr.length, venues: venues.length, carriedForward: carriedForward.length, stripped: rawVenues.length - harvestedVenues.length };
 }
 
 async function buildLegacy(key, apiKey) {
@@ -1834,22 +1976,12 @@ async function buildLegacy(key, apiKey) {
   return {key, length:text.length};
 }
 
-const RATE_LIMIT_KEY = 'twize/rate_limit.json';
-async function isRateLimited() {
-  try {
-    const {blobs} = await list({prefix:'twize/rate_limit'});
-    if(!blobs||!blobs.length) return false;
-    const blob = blobs.sort((a,b)=>new Date(b.uploadedAt)-new Date(a.uploadedAt))[0];
-    const fetchUrl = blob.downloadUrl||blob.url;
-    const data = await (await fetch(fetchUrl)).json();
-    return data&&data.ts&&(Date.now()-data.ts)/3600000 < 24;
-  } catch(e){return false;}
-}
-async function setRateLimit() {
-  try {
-    await put(RATE_LIMIT_KEY, JSON.stringify({ts:Date.now()}), {access:'public',addRandomSuffix:false,contentType:'application/json',allowOverwrite:true});
-  } catch(e){}
-}
+// (Removed Dec 2026, Claude msg 234: the 24h rate-limit marker that
+// lived here -- a pair of helper functions over a rate-limit blob -- was
+// defined but never called; the Nov 29, 2026 root-cause investigation
+// proved it dead. A defined-but-uncalled limiter is a trap: wiring it in
+// later as "protection" would recreate the silent-skip failure mode, so
+// the code is deleted, not merely left unused.)
 
 // Sectioned-key fan-out: ?key=park_intel_dl_stable (no &section=) builds every
 // stale/missing section in the key's prompt map, merging into the existing blob.
@@ -2163,12 +2295,22 @@ export default async function handler(req, res) {
   const ADMIN_KEY_CC = (process.env.ADMIN_KEY).toLowerCase();
   const isAdminCC = (req.headers['x-admin-key'] || '').toLowerCase() === ADMIN_KEY_CC;
 
-  // HEARTBEAT FIRST (Dec 2026; Claude msg 228 item 1): the start record
-  // is written before any auth result is acted on and before any gate,
-  // so every invocation -- authenticated or not, capped or not -- leaves
-  // a record that distinguishes "never invoked" from "invoked and left
-  // early (reason)" from "died after section X". Every exit path below
-  // closes the run with endRun().
+  // AUTH FIRST (Claude msg 234, correcting the msg 228 item-1 order): an
+  // unauthenticated invocation writes NO blob record at all. While the
+  // start record was written pre-auth, anyone who could reach the
+  // endpoint could forge a "started and died" run record the watchdog
+  // trusts. An auth failure is a [SECURITY] log line only.
+  if (!isAuthed && !isAdminCC) {
+    console.warn('[SECURITY] [cron-cache] Unauthorized request blocked -- ip:', req.headers['x-forwarded-for'] || 'unknown');
+    return res.status(401).json({ error: 'Unauthorized.' });
+  }
+
+  // HEARTBEAT (Dec 2026; Claude msg 228 item 1, order per msg 234): the
+  // start record is written immediately after auth succeeds, ahead of
+  // every other gate, so every authenticated invocation -- capped, gated,
+  // or died mid-build -- leaves a record that distinguishes "never
+  // invoked" from "invoked and left early (reason)" from "died after
+  // section X". Every exit path below closes the run with endRun().
   const ua = String(req.headers['user-agent'] || '');
   const source = isAuthed ? 'cron-secret' : isAdminCC ? 'admin-key' : (ua.indexOf('vercel-cron') !== -1 ? 'vercel-cron' : 'unknown');
   await beginRun({
@@ -2176,13 +2318,6 @@ export default async function handler(req, res) {
     mode: sweepMode ? 'sweep' : 'primary',
     source, key: requestedKey || null, section: requestedSection || null, force,
   });
-
-  if (!isAuthed && !isAdminCC) {
-    console.warn('[cron-cache] Unauthorized request blocked -- ip:', req.headers['x-forwarded-for'] || 'unknown');
-    await recordGateVerdict('auth', 'auth-fail', { note: 'unauthenticated invocation blocked' });
-    await endRun('auth-fail');
-    return res.status(401).json({ error: 'Unauthorized.' });
-  }
 
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if(!apiKey) { await endRun('error', { error: 'No ANTHROPIC_API_KEY' }); return res.status(500).json({error:'No ANTHROPIC_API_KEY'}); }

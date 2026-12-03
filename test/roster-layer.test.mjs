@@ -9,7 +9,9 @@
 //     Avengers Campus meets + Billie Doe limited-time, the Tomorrowland
 //     Fantastic Four entry suspended not deleted);
 //   - the three build merges (dining harvest, catalog venues, characters);
-//   - the shrink floor anchored to the roster (derived, moves with it);
+//   - the dining shrink floor: fixed at 25, checked against the raw
+//     harvest BEFORE the roster merge (Claude msg 232 decoupled it from
+//     the roster; the roster+18 derivation is gone);
 //   - scheduler enforcement: pickCharacterMeet honors suspension, park,
 //     and the [since, verifyBy] window against the day's date;
 //   - the limited-time card note on the deterministic character card;
@@ -29,7 +31,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   ROSTER_VERSION, ROSTER_VENUES, ROSTER_CHARACTERS, LIMITED_TIME_CARD_NOTE,
-  rosterNameKey, rosterParkVenues, rosterDiningFloor, ROSTER_HARVEST_BASELINE,
+  rosterNameKey, rosterParkVenues,
   mergeRosterIntoDiningVenues, mergeRosterIntoCatalogVenues,
   mergeRosterIntoCharacters, characterPlaceableOn, characterCoversAnyDate,
 } from '../api/lib/roster.js';
@@ -88,10 +90,13 @@ test('roster: character entries carry the ruled statuses and verify-by dates', (
   assert.equal(LIMITED_TIME_CARD_NOTE, 'Limited time — confirm in the Disneyland app.');
 });
 
-test('roster: shrink floor is derived from the roster, not a fixed constant', () => {
-  assert.equal(rosterDiningFloor(), rosterParkVenues().length + ROSTER_HARVEST_BASELINE);
-  assert.equal(rosterDiningFloor(), 30); // today's value, pinned
-  assert.match(CRON_SRC, /const DINING_MIN_VENUES = rosterDiningFloor\(\);/);
+test('floor: fixed at 25 in the builder, decoupled from the roster (msg 232)', () => {
+  // Msg 230 anchored the floor to the roster; msg 232 replaced that
+  // reading: a fixed floor for gross failures, set below normal variance
+  // against the ~31-venue healthy harvest. Roster growth must not move a
+  // harvest guard, so the derivation is gone from both files.
+  assert.match(CRON_SRC, /const DINING_MIN_VENUES = 25;/);
+  assert.doesNotMatch(CRON_SRC, /rosterDiningFloor/);
 });
 
 // ---- dining merge -----------------------------------------------------------
@@ -319,12 +324,19 @@ test('handler dining: a healthy build stores the roster venues with roster truth
   for (const v of rosterParkVenues()) assert.ok(storedNames.includes(rosterNameKey(v.name)), 'stored list missing roster venue ' + v.name);
 });
 
-test('handler dining: a shrunken harvest is still rejected against the roster-anchored floor', async () => {
+test('handler dining: a shrunken harvest is rejected against the fixed floor, checked BEFORE the roster merge', async () => {
   reset([resp(diningPayload(FORTY_VENUES.slice(0, 20)), 'end_turn')]);
   const res = await runKey('dining_intel_dl');
   assert.equal(res.statusCode, 500, JSON.stringify(res.body));
-  assert.match(JSON.stringify(res.body), /rejected: shrank \(20 venues < floor 30\)/);
+  assert.match(JSON.stringify(res.body), /rejected: shrank \(20 venues < floor 25\)/);
   assert.equal(globalThis.__blobState.blobs.has('twize/dining_intel_dl.json'), false);
+  // ORDER PIN (msg 232): the roster merge would pad this same harvest to
+  // 31 stored venues (20 + 11 roster additions) -- above the floor. The
+  // rejection above therefore proves the floor judges the raw harvest
+  // BEFORE the merge; checked after, roster entries would pad a shrunken
+  // harvest past the guard.
+  const padded = mergeRosterIntoDiningVenues(FORTY_VENUES.slice(0, 20).map((name) => ({ name, park: 'DL', land: 'Some Land', resv: 'walkup' })));
+  assert.equal(padded.length, 31);
 });
 
 test('handler character: the stored roster is the roster\u2019s version of the meets', async () => {
