@@ -13,6 +13,13 @@
 // dual-tier read order plus copy-if-absent migration is what makes
 // the rotation lossless.
 //
+// The hardening block at the end (Claude msg 237) pins the migration
+// endpoint's fail-closed behavior: write errors are failures (never
+// "already present" by assumption), copies and syncs are hash- and
+// ETag-verified, a newer post-flip write is allowed to differ, the
+// bare tier blocks deletion, and an un-completable listing errors
+// out instead of silently truncating.
+//
 // Run with Node's built-in runner (no new dependencies):
 //   node --test test/salt-rotation.test.mjs
 // @vercel/blob and pusher are redirected to inline stubs via
@@ -23,20 +30,50 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 // ------------------------------------------------------------ stub wiring
+// The blob stub is ETag-faithful (the registry-guard pattern): list()
+// results carry an etag, every put assigns a fresh one, and put
+// honors ifMatch with a BlobPreconditionFailedError (and refuses
+// ifMatch combined with allowOverwrite:false, as the real SDK does).
+// Test controls, all read fresh on every call so a test can arm and
+// clear them around a single handler invocation:
+//   __saltPutLog       [{ pathname, opts }] for every attempted put
+//   __saltPutError     fn(pathname, opts) -> Error|null: put throws it
+//   __saltPutHook      fn(pathname, opts): runs inside put, BEFORE the
+//                      write attempt (can land a "live write" in the
+//                      table so a conditional write then fails)
+//   __saltAfterPutHook fn(pathname): runs right after a put lands
+//   __saltListHook     fn({prefix, limit, cursor}) -> result|null:
+//                      overrides list (pagination failure drills)
 const blobStubSrc = [
   'const table = () => globalThis.__saltBlobTable;',
+  'export class BlobPreconditionFailedError extends Error {',
+  '  constructor() { super("Vercel Blob: Precondition failed: ETag mismatch."); this.name = "BlobPreconditionFailedError"; }',
+  '}',
+  'function freshEtag() { globalThis.__saltEtagSeq = (globalThis.__saltEtagSeq || 0) + 1; return "etag-" + globalThis.__saltEtagSeq; }',
+  'function etagOf(k, v) { return v.etag || ("etag-seed-" + k + "|" + v.uploadedAt + "|" + v.body.length); }',
   'export async function list({ prefix, limit, cursor } = {}) {',
+  '  const lh = globalThis.__saltListHook;',
+  '  if (typeof lh === "function") { const r = lh({ prefix, limit, cursor }); if (r) return r; }',
   '  const t = table(); const out = [];',
-  '  for (const [k, v] of t) if (!prefix || k.startsWith(prefix)) out.push({ pathname: k, url: "https://blob.test/" + k, downloadUrl: "https://blob.test/" + k, uploadedAt: v.uploadedAt, size: v.body.length, contentType: v.contentType || "application/json" });',
+  '  for (const [k, v] of t) if (!prefix || k.startsWith(prefix)) out.push({ pathname: k, url: "https://blob.test/" + k, downloadUrl: "https://blob.test/" + k, uploadedAt: v.uploadedAt, size: v.body.length, contentType: v.contentType || "application/json", etag: etagOf(k, v) });',
   '  out.sort((a, b) => a.pathname < b.pathname ? -1 : 1);',
   '  return { blobs: out, hasMore: false, cursor: null };',
   '}',
   'export async function put(pathname, body, opts = {}) {',
   '  const t = table();',
+  '  (globalThis.__saltPutLog = globalThis.__saltPutLog || []).push({ pathname, opts: { ...opts } });',
+  '  const ef = globalThis.__saltPutError;',
+  '  if (typeof ef === "function") { const err = ef(pathname, opts); if (err) throw err; }',
+  '  const hk = globalThis.__saltPutHook;',
+  '  if (typeof hk === "function") hk(pathname, opts);',
+  '  if (opts && opts.ifMatch && opts.allowOverwrite === false) throw new Error("Vercel Blob: ifMatch cannot be combined with allowOverwrite: false");',
+  '  if (opts && opts.ifMatch) { const cur = t.get(pathname); if (!cur || etagOf(pathname, cur) !== opts.ifMatch) throw new BlobPreconditionFailedError(); }',
   '  if (opts && opts.allowOverwrite === false && t.has(pathname)) throw new Error("blob already exists");',
   '  const s = typeof body === "string" ? body : new TextDecoder().decode(body);',
-  '  t.set(pathname, { body: s, uploadedAt: new Date().toISOString(), contentType: (opts && opts.contentType) || "application/json" });',
-  '  return { url: "https://blob.test/" + pathname, pathname };',
+  '  t.set(pathname, { body: s, uploadedAt: new Date().toISOString(), contentType: (opts && opts.contentType) || "application/json", etag: freshEtag() });',
+  '  const ah = globalThis.__saltAfterPutHook;',
+  '  if (typeof ah === "function") ah(pathname);',
+  '  return { url: "https://blob.test/" + pathname, downloadUrl: "https://blob.test/" + pathname, pathname, etag: t.get(pathname).etag };',
   '}',
   'export async function del(urls) {',
   '  const t = table(); const arr = Array.isArray(urls) ? urls : [urls];',
@@ -346,4 +383,168 @@ test('migrate: delete-old syncs a straggler write that landed on the old path af
   assert.equal(res.payload.synced, 1);
   assert.equal(stored(newKey('trip_trip-c.json')), JSON.stringify({ marker: 'c-freshest' }), 'freshest bytes survive at the new path');
   assert.equal(stored(oldKey('trip_trip-c.json')), null);
+});
+
+// ------------------------------------------------------------ migrate hardening (msg 237)
+// The pre-hardening endpoint counted ANY put() exception as "lost a
+// race, already present", verified deletion counterparts by existence
+// only, synced stragglers from a stale snapshot with an unconditional
+// overwrite, silently truncated listings at the page cap, and wrote
+// copies with the SDK's default cache settings instead of the live
+// writers'. These cases pin the hardened behavior.
+
+test('migrate hardening: copy fails closed on storage write errors (network / access / rate-limit)', async () => {
+  const drills = [
+    ['network', () => new Error('fetch failed: socket hang up (network error)'), 'network'],
+    ['access', () => new Error('Vercel Blob: Access denied: invalid token (403)'), 'access-denied'],
+    ['rate-limit', () => new Error('Vercel Blob: rate limited: too many requests (429)'), 'rate-limited'],
+  ];
+  for (const [label, makeErr, cls] of drills) {
+    seedMigrateWorld();
+    // trip_trip-a is already present (newer) at the new path; the first
+    // real write of the phase is trip_trip-b, and it fails.
+    globalThis.__saltPutError = () => makeErr();
+    try {
+      const res = await migrate({ action: 'copy' });
+      assert.equal(res.statusCode, 500, label + ': ' + JSON.stringify(res.payload));
+      assert.equal(res.payload.ok, false, label);
+      assert.equal(res.payload.failures.length, 1, label);
+      assert.equal(res.payload.failures[0].name, 'trip_trip-b.json', label + ': failure names the object, namespace-relative');
+      assert.equal(res.payload.failures[0].errorClass, cls, label + ': sanitized error class');
+      assert.equal(res.payload.copied.total, 0, label + ': nothing counted as copied');
+      assert.equal(res.payload.alreadyPresent.total, 1, label + ': only the verified pre-existing object counts as present -- the failed write is NOT counted present');
+      assert.equal(stored(newKey('trip_trip-b.json')), null, label + ': failed write left no destination');
+      assert.ok(!JSON.stringify(res.payload).includes(NEW) && !JSON.stringify(res.payload).includes(OLD), label + ': no salt value leaks into the failure record');
+    } finally {
+      globalThis.__saltPutError = null;
+    }
+  }
+});
+
+test('migrate hardening: copy verifies the landed bytes and refuses to count a corrupted write', async () => {
+  freshTable();
+  seed(oldKey('trip_trip-a.json'), { marker: 'a-old' });
+  // The write "lands" but the stored bytes are not the source bytes.
+  globalThis.__saltAfterPutHook = (pathname) => {
+    const e = globalThis.__saltBlobTable.get(pathname);
+    if (e) e.body = JSON.stringify({ marker: 'corrupted' });
+  };
+  try {
+    const res = await migrate({ action: 'copy' });
+    assert.equal(res.statusCode, 500, JSON.stringify(res.payload));
+    assert.equal(res.payload.failures.length, 1);
+    assert.equal(res.payload.failures[0].name, 'trip_trip-a.json');
+    assert.equal(res.payload.failures[0].errorClass, 'verify-mismatch');
+    assert.equal(res.payload.copied.total, 0, 'an unverified write is never counted');
+  } finally {
+    globalThis.__saltAfterPutHook = null;
+  }
+});
+
+test('migrate hardening: an object edited after the flip (newer, different hash) is accepted by copy and does not block delete-old', async () => {
+  freshTable();
+  seed(oldKey('trip_trip-a.json'), { marker: 'a-old' }, '2026-01-01T00:00:00.000Z');
+  seed(newKey('trip_trip-a.json'), { marker: 'a-edited-post-flip' }, '2026-06-01T00:00:00.000Z');
+  const c = await migrate({ action: 'copy' });
+  assert.equal(c.statusCode, 200, JSON.stringify(c.payload));
+  assert.equal(c.payload.copied.total, 0);
+  assert.equal(c.payload.alreadyPresent.total, 1, 'the newer write is accepted as the destination state');
+  assert.equal(stored(newKey('trip_trip-a.json')), JSON.stringify({ marker: 'a-edited-post-flip' }), 'post-flip edit untouched by copy');
+  const d = await migrate({ action: 'delete-old' });
+  assert.equal(d.statusCode, 200, JSON.stringify(d.payload));
+  assert.equal(d.payload.deleted.total, 1);
+  assert.equal(d.payload.synced, 0, 'no sync: the newer write supersedes the old copy');
+  assert.equal(stored(oldKey('trip_trip-a.json')), null);
+  assert.equal(stored(newKey('trip_trip-a.json')), JSON.stringify({ marker: 'a-edited-post-flip' }), 'post-flip edit survives delete-old');
+});
+
+test('migrate hardening: delete-old block list names a missing counterpart and the sync never creates it', async () => {
+  freshTable();
+  seed(oldKey('trip_trip-a.json'), { marker: 'a-old' });
+  seed(oldKey('trip_trip-b.json'), { marker: 'b-old' });
+  seed(newKey('trip_trip-b.json'), { marker: 'b-old' });
+  const putsBefore = (globalThis.__saltPutLog || []).length;
+  const res = await migrate({ action: 'delete-old' });
+  assert.equal(res.statusCode, 409, JSON.stringify(res.payload));
+  assert.deepEqual(res.payload.blocked, ['trip_trip-a.json']);
+  assert.equal(stored(newKey('trip_trip-a.json')), null, 'the missing destination was not created');
+  const puts = (globalThis.__saltPutLog || []).slice(putsBefore);
+  assert.equal(puts.filter((p) => p.pathname === newKey('trip_trip-a.json')).length, 0, 'no write of any kind was attempted to the missing destination');
+  assert.ok(stored(oldKey('trip_trip-a.json')), 'nothing deleted');
+  assert.ok(stored(oldKey('trip_trip-b.json')), 'nothing deleted, including objects that were fine');
+});
+
+test('migrate hardening: a write landing mid-sync fails the conditional write and is never clobbered', async () => {
+  freshTable();
+  // Straggler setup: the old copy is fresher than the new-path copy,
+  // so delete-old must sync -- conditionally.
+  seed(oldKey('trip_trip-c.json'), { marker: 'c-old-freshest' }, '2026-06-02T00:00:00.000Z');
+  seed(newKey('trip_trip-c.json'), { marker: 'c-stale-copy' }, '2026-06-01T00:00:00.000Z');
+  let raced = false;
+  globalThis.__saltPutHook = (pathname, opts) => {
+    if (pathname === newKey('trip_trip-c.json') && opts && opts.ifMatch && !raced) {
+      raced = true;
+      // A live write lands at the new path between the sync's
+      // observation (inventory + ETag) and its overwrite attempt.
+      globalThis.__saltBlobTable.set(pathname, {
+        body: JSON.stringify({ marker: 'c-live-write' }),
+        uploadedAt: '2026-06-03T00:00:00.000Z',
+        contentType: 'application/json',
+        etag: 'etag-raced',
+      });
+    }
+  };
+  try {
+    const res = await migrate({ action: 'delete-old' });
+    assert.equal(res.statusCode, 200, JSON.stringify(res.payload));
+    assert.equal(raced, true, 'a conditional (ifMatch) write was attempted -- the race was exercised, not just re-checked');
+    assert.equal(stored(newKey('trip_trip-c.json')), JSON.stringify({ marker: 'c-live-write' }), 'the live write was not clobbered by the sync');
+    assert.equal(res.payload.synced, 0, 'the sync did not land; the object was re-evaluated into the newer row');
+    assert.equal(stored(oldKey('trip_trip-c.json')), null, 'old copy deleted after re-evaluation');
+  } finally {
+    globalThis.__saltPutHook = null;
+  }
+});
+
+test('migrate hardening: copied objects carry the live writers cache settings per namespace', async () => {
+  seedMigrateWorld();
+  globalThis.__saltPutLog = [];
+  const res = await migrate({ action: 'copy' });
+  assert.equal(res.statusCode, 200, JSON.stringify(res.payload));
+  const byPath = new Map(globalThis.__saltPutLog.map((p) => [p.pathname, p.opts]));
+  // api/vipnotes.js writes the notes record with cacheControlMaxAge 0.
+  assert.equal(byPath.get(newKey('vipnotes.json')).cacheControlMaxAge, 0, 'notes copy matches the vipnotes writer');
+  // The api/trip.js writers (trips, drafts, registry) set no
+  // cacheControlMaxAge; the copies must not invent one either.
+  assert.equal(byPath.get(newKey('trip_trip-b.json')).cacheControlMaxAge, undefined, 'trip copy matches the trip writer');
+  assert.equal(byPath.get(newKey('onboarding-drafts/DRAFT1.json')).cacheControlMaxAge, undefined, 'draft copy matches the draft writer');
+  assert.equal(byPath.get(newKey('trip_registry.json')).cacheControlMaxAge, undefined, 'registry copy matches the registry writer');
+});
+
+test('migrate hardening: delete-old refuses while the bare tier holds a salted object; status and copy surface it', async () => {
+  seedMigrateWorld();
+  seed('twize/trip_registry.json', { stray: true });
+  const st = await migrate({ action: 'status' });
+  assert.equal(st.statusCode, 200, JSON.stringify(st.payload));
+  assert.deepEqual(st.payload.bareWarning, ['trip_registry.json'], 'status surfaces the bare-tier object as a blocking warning');
+  const cp = await migrate({ action: 'copy' });
+  assert.equal(cp.statusCode, 200, JSON.stringify(cp.payload));
+  assert.deepEqual(cp.payload.bareWarning, ['trip_registry.json'], 'copy surfaces the bare-tier object as a blocking warning');
+  const res = await migrate({ action: 'delete-old' });
+  assert.equal(res.statusCode, 409, JSON.stringify(res.payload));
+  assert.deepEqual(res.payload.bareBlocked, ['trip_registry.json']);
+  assert.ok(stored(oldKey('trip_registry.json')), 'nothing deleted');
+  assert.ok(stored(oldKey('trip_trip-a.json')), 'nothing deleted');
+});
+
+test('migrate hardening: a listing that hits the page cap with pages remaining fails loudly', async () => {
+  seedMigrateWorld();
+  globalThis.__saltListHook = () => ({ blobs: [], hasMore: true, cursor: 'more-pages' });
+  try {
+    const res = await migrate({ action: 'status' });
+    assert.equal(res.statusCode, 500, JSON.stringify(res.payload));
+    assert.match(res.payload.error, /inventory-incomplete/, 'the failure is the incomplete inventory, not a partial count');
+  } finally {
+    globalThis.__saltListHook = null;
+  }
 });
