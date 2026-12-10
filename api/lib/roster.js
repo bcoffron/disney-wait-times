@@ -36,7 +36,7 @@
 // otherwise the next scheduled re-check date.
 // ---------------------------------------------------------------------------
 
-export const ROSTER_VERSION = 2;
+export const ROSTER_VERSION = 3;
 
 // The exact guest-facing note a limited-time meet's card must carry
 // (Claude msg 230: "A card note wherever one is placed").
@@ -148,16 +148,16 @@ export const ROSTER_CHARACTERS = [
     notes: 'Suspended Nov 20, 2026: the meet moved to Avengers Campus (DCA) for a limited run. Kept, not deleted -- reactivates if Disney returns it to Tomorrowland.' },
   { name: 'Bucky Barnes', category: 'marvel', park: 'DCA', location: 'Avengers Campus',
     status: 'active', source: 'location-watch-2026-12',
-    limitedTime: { since: '2026-11-27', verifyBy: '2026-12-18' },
+    limitedTime: { since: '2026-11-27', verifyBy: '2027-01-03' },
     notes: 'Meet Bucky Barnes at Heroic Encounters in Avengers Campus -- limited time.' },
   { name: 'Yelena Belova', category: 'marvel', park: 'DCA', location: 'Avengers Campus',
     status: 'active', source: 'location-watch-2026-12',
-    limitedTime: { since: '2026-11-27', verifyBy: '2026-12-18' },
+    limitedTime: { since: '2026-11-27', verifyBy: '2027-01-03' },
     notes: 'Meet Yelena Belova at Heroic Encounters in Avengers Campus -- limited time.' },
   { name: 'Billie Doe', category: null, park: 'DL', location: 'Big Thunder Trail',
     status: 'active', source: 'location-watch-2026-12',
-    limitedTime: { since: '2026-11-20', verifyBy: '2026-12-18' },
-    notes: 'Meet Billie Doe from Hexed along Big Thunder Trail, between Frontierland and Fantasyland -- select appearances, limited time.' },
+    limitedTime: { since: '2026-11-20', verifyBy: '2026-12-22' },
+    notes: 'Meet Billie Doe from Hexed along Big Thunder Trail, between Frontierland and Fantasyland. She appears on select days only; confirm availability and times in the Disneyland app.' },
 ];
 
 // ---------------------------------------------------------------------------

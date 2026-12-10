@@ -47,7 +47,7 @@ const CRON_SRC = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.
 // ---- roster contents --------------------------------------------------------
 
 test('roster: versioned, and the ruled venue entries are present with their pins', () => {
-  assert.ok(Number.isInteger(ROSTER_VERSION) && ROSTER_VERSION >= 1);
+  assert.ok(Number.isInteger(ROSTER_VERSION) && ROSTER_VERSION === 3);
   const byName = new Map(ROSTER_VENUES.map(v => [rosterNameKey(v.name), v]));
   const bvb = byName.get('bountiful valley brews');
   assert.ok(bvb, 'Bountiful Valley Brews missing');
@@ -80,13 +80,16 @@ test('roster: character entries carry the ruled statuses and verify-by dates', (
     const c = ROSTER_CHARACTERS.find(x => x.name === n);
     assert.ok(c, n + ' missing');
     assert.equal(c.park, 'DCA');
-    assert.deepEqual(c.limitedTime, { since: '2026-11-27', verifyBy: '2026-12-18' });
+    assert.deepEqual(c.limitedTime, { since: '2026-11-27', verifyBy: '2027-01-03' });
   }
   const billie = ROSTER_CHARACTERS.find(c => c.name === 'Billie Doe');
   assert.ok(billie);
   assert.equal(billie.park, 'DL');
   assert.equal(billie.location, 'Big Thunder Trail');
-  assert.deepEqual(billie.limitedTime, { since: '2026-11-20', verifyBy: '2026-12-18' });
+  assert.deepEqual(billie.limitedTime, { since: '2026-11-20', verifyBy: '2026-12-22' });
+  // Msg 238: the guest-facing card carries no weekday claim (the scheduler
+  // ignores weekdays; the Tue/Fri/Sun pattern stays in the watch's notes).
+  assert.equal(billie.notes, 'Meet Billie Doe from Hexed along Big Thunder Trail, between Frontierland and Fantasyland. She appears on select days only; confirm availability and times in the Disneyland app.');
   assert.equal(LIMITED_TIME_CARD_NOTE, 'Limited time — confirm in the Disneyland app.');
 });
 
@@ -219,7 +222,7 @@ test('scheduler: pickCharacterMeet honors park, suspension, and the verify-by wi
   // met), gone after verify-by.
   const billie = pickCharacterMeet(pool, [], ['Disneyland'], ['Meet Mickey Mouse'], null, '2026-12-10');
   assert.ok(billie && billie.name === 'Billie Doe');
-  const billieLate = pickCharacterMeet(pool, [], ['Disneyland'], ['Meet Mickey Mouse'], null, '2026-12-19');
+  const billieLate = pickCharacterMeet(pool, [], ['Disneyland'], ['Meet Mickey Mouse'], null, '2026-12-23');
   assert.ok(!billieLate || billieLate.name !== 'Billie Doe');
 });
 
