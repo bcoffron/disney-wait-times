@@ -52,6 +52,19 @@ export function registryWriteKey() {
   return keyFor('trip_registry.json');
 }
 
+// --- Trip registry snapshot ------------------------------------------
+// The registry's recovery copy (Dec 10, 2026, Claude msg 243): a
+// sibling of the registry itself -- same salted segment, its own name.
+// The daily sweep refreshes it from the guarded read (see
+// api/lib/registry.js and runSweep in api/cron-cache.js); restoring is
+// one copy of this blob's content back to registryWriteKey().
+export function registrySnapshotReadKeys() {
+  return readKeys('trip_registry.snapshot.json');
+}
+export function registrySnapshotWriteKey() {
+  return keyFor('trip_registry.snapshot.json');
+}
+
 // --- Per-trip blobs --------------------------------------------------
 export function tripReadKeys(tripId) {
   return readKeys('trip_' + tripId + '.json');

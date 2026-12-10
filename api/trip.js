@@ -28,7 +28,8 @@ import { readEpisodesForPoll, readBookingDone, bookingEpisodesForGuest, guestCoo
 // reads and writes use the salted path only, and key construction
 // throws when no salt is configured (fail closed, Dec 10, 2026).
 // Never log a salted key or full pathname.
-import { registryReadKeys, registryWriteKey, tripReadKeys, tripWriteKey, draftReadPrefixes, draftWriteKey } from './lib/salt-paths.js';
+import { registryWriteKey, tripReadKeys, tripWriteKey, draftReadPrefixes, draftWriteKey } from './lib/salt-paths.js';
+import { readRegistryState, RegistryUnreadableError } from './lib/registry.js';
 
 // --- Registry guard (Claude msg 237 section 2) ------------------------------
 // The registry is a shared read-modify-write blob: it backs trip-code
@@ -65,12 +66,10 @@ import { registryReadKeys, registryWriteKey, tripReadKeys, tripWriteKey, draftRe
 // store exists, so the extra list costs nothing in production): any
 // trip blob present, or a failed inventory, refuses the write with
 // RegistryUnreadableError before anything is written.
-class RegistryUnreadableError extends Error {
-  constructor(message) {
-    super(message);
-    this.name = 'RegistryUnreadableError';
-  }
-}
+// RegistryUnreadableError and readRegistryState (the read half of
+// this guard) live in api/lib/registry.js -- one home, shared with
+// the daily sweep's registry recovery snapshot. The write half
+// (updateRegistry, assertRegistryMayBeCreated) stays below.
 
 function isPreconditionFailed(e) {
   const C = blobSdk.BlobPreconditionFailedError;
@@ -78,43 +77,6 @@ function isPreconditionFailed(e) {
   // The SDK's error classes set no distinguishing .name; the message is
   // the fallback signal ("Precondition failed: ETag mismatch.").
   return !!e && /precondition failed/i.test(e.message || '');
-}
-
-// Reads the registry at its single salted key. Resolves
-// { found, key, data, etag }: etag is the blob's current ETag. A
-// missing blob is MISSING ({ found: false }); a blob that exists but
-// cannot be listed, fetched, or parsed throws RegistryUnreadableError.
-async function readRegistryState() {
-  const key = registryReadKeys()[0];
-  let blobs;
-  try {
-    ({ blobs } = await list({ prefix: key }));
-  } catch (e) {
-    throw new RegistryUnreadableError('trip registry list failed: ' + e.message);
-  }
-  if (!blobs || !blobs.length) {
-    return { found: false, key: null, data: {}, etag: null }; // MISSING
-  }
-  const blob = blobs[0];
-  let resp;
-  try {
-    resp = await fetch(blob.url);
-  } catch (e) {
-    throw new RegistryUnreadableError('trip registry fetch failed: ' + e.message);
-  }
-  if (!resp.ok) {
-    throw new RegistryUnreadableError('trip registry fetch failed (HTTP ' + resp.status + ')');
-  }
-  let data;
-  try {
-    data = await resp.json();
-  } catch (e) {
-    throw new RegistryUnreadableError('trip registry parse failed: ' + e.message);
-  }
-  if (!data || typeof data !== 'object' || Array.isArray(data)) {
-    throw new RegistryUnreadableError('trip registry content is not a JSON object');
-  }
-  return { found: true, key, data, etag: blob.etag || null };
 }
 
 async function readRegistry() {
