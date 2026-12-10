@@ -8,8 +8,8 @@
 // Storage:
 //   twize/push-subs/<tripCode>.json  -- web subscriptions (read; reuse push-send logic)
 //   twize/push-devices/<tripCode>.json -- APNs device tokens (native app; api/push-register.js)
-//   twize/trip_registry.json         -- code -> { tripId, status, expires }
-//   twize/trip_<tripId>.json         -- tripData.tripConfig.schedule + .days[].isVip
+//   twize/<salted>/trip_registry.json -- code -> { tripId, status, expires }
+//   twize/<salted>/trip_<tripId>.json -- tripData.tripConfig.schedule + .days[].isVip
 //   twize/wait-state/<tripId>.json   -- last-known waits + per-ride alert cooldowns
 //
 // Spike definition mirrors the in-app toast: was <= LOW_MAX, now >= SPIKE_MIN.
@@ -32,8 +32,8 @@ import { dayClockMin } from './lib/park-hours.js';
 
 // Secret path-prefix hardening: the registry and per-trip blobs live
 // behind an unguessable path segment. Read keys come from the one
-// shared home (api/lib/salt-paths.js): the salted key first,
-// then the bare key. Subs and wait-state keys are NOT salted. Never
+// shared home (api/lib/salt-paths.js): the salted key only.
+// Subs and wait-state keys are NOT salted. Never
 // log a salted key or full pathname.
 import { registryReadKeys, tripReadKeys } from './lib/salt-paths.js';
 
@@ -598,8 +598,8 @@ async function readJsonBlobMeta(key) {
   }
 }
 
-// Salted-tier read for the registry/trip blobs only: try each read
-// key in the shared order (transition-safe). Do not log the pathname.
+// Salted read for the registry/trip blobs only: read the salted
+// key from the shared home. Do not log the pathname.
 async function readSaltedDualBlob(keys) {
   try {
     const { list } = await import('@vercel/blob');
@@ -780,7 +780,7 @@ export default async function handler(req, res) {
     const tripCodes = Array.from(new Set(subCodes.concat(devCodes)));
     if (!tripCodes.length) return res.status(200).json({ ok: true, trips: 0, note: 'no subscribed trips', planChangedFlush: _pcFlush });
 
-    // ---- 2. registry: code -> tripId (salted-first, bare-fallback) ----
+    // ---- 2. registry: code -> tripId (salted) ----
     // The run's ONE registry read also builds the role map (routing
     // PR 2): each code's role resolves from its own registry entry.
     const registryRaw = await readSaltedDualBlob(registryReadKeys());

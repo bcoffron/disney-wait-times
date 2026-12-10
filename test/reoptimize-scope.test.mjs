@@ -69,7 +69,7 @@ const WDW_ITEMS = [
 ];
 
 globalThis.__scopeBlobTable = {
-  'twize/trip_registry.json': {
+  'twize/fixture-salt/trip_registry.json': {
     TESTDL: { tripId: 'dl-trip', role: 'admin', status: 'active' },
     TESTWDW: { tripId: 'wdw-trip', role: 'admin', status: 'active' },
   },
@@ -77,7 +77,7 @@ globalThis.__scopeBlobTable = {
     data: { sections: { LAND_MAP: 'lands', WAIT_PATTERNS: 'waits', CROWD_FLOW: 'crowds', WALKING_ROUTES: 'walks' } },
   },
   'twize/park_intel_dl_dynamic.json': { data: { sections: { CURRENT_CLOSURES: 'none' } } },
-  'twize/trip_dl-trip.json': {
+  'twize/fixture-salt/trip_dl-trip.json': {
     tripConfig: {
       location: 'Disneyland',
       days: [
@@ -86,7 +86,7 @@ globalThis.__scopeBlobTable = {
       ],
     },
   },
-  'twize/trip_wdw-trip.json': {
+  'twize/fixture-salt/trip_wdw-trip.json': {
     tripConfig: {
       location: 'Walt Disney World',
       days: [{ date: 'Oct 22, 2026', park: 'Magic Kingdom' }],
@@ -128,6 +128,8 @@ class FixedDate extends RealDate {
 globalThis.Date = FixedDate;
 console.log = () => {}; // the handler is chatty; keep TAP readable
 
+
+process.env.BLOB_PATH_SALT = 'fixture-salt';
 const mod = await import('../api/reoptimize.js');
 const handler = mod.default;
 

@@ -63,7 +63,7 @@ register('data:text/javascript;base64,' + Buffer.from(hooksSrc).toString('base64
 
 process.env.ANTHROPIC_API_KEY = 'test-key';
 delete process.env.ADMIN_KEY;
-delete process.env.BLOB_PATH_SALT;
+process.env.BLOB_PATH_SALT = 'fixture-salt';
 
 const DL = 'Disneyland';
 const SM = 'Space Mountain';
@@ -88,14 +88,14 @@ const CATALOG = {
 // day 1-based), a held Space Mountain return 2:00-3:00 PM
 // (heldReturns, day 0-based), and a VIP window 10:00 AM-12:00 PM.
 globalThis.__anchorP2BlobTable = {
-  'twize/trip_registry.json': {
+  'twize/fixture-salt/trip_registry.json': {
     ANCHORP2: { tripId: 'anchor-p2-trip', role: 'admin', status: 'active' },
   },
   'twize/park_intel_dl_stable.json': {
     data: { sections: { LAND_MAP: 'lands', WAIT_PATTERNS: 'waits', CROWD_FLOW: 'crowds', WALKING_ROUTES: 'walks', CATALOG } },
   },
   'twize/park_intel_dl_dynamic.json': { data: { sections: { CURRENT_CLOSURES: 'All attractions operating today.' } } },
-  'twize/trip_anchor-p2-trip.json': {
+  'twize/fixture-salt/trip_anchor-p2-trip.json': {
     tripConfig: {
       location: 'Disneyland',
       days: [
@@ -275,7 +275,7 @@ test('(f) a legal plan that keeps every anchor ships (no over-refusal)', async (
 // control: this case FAILS against pre-part-6 main -- the plan is
 // refused there with a reservation-missing conflict.
 test('(g) a stored null-day reservation creates no expectation and surfaces as needing a day (part 6)', async () => {
-  const KEY = 'twize/trip_anchor-p2-trip.json';
+  const KEY = 'twize/fixture-salt/trip_anchor-p2-trip.json';
   const orig = globalThis.__anchorP2BlobTable[KEY];
   const variant = clone(orig);
   variant.tripConfig.dining = { reservations: [{ name: BB, time: '6:30 PM' }] }; // no day recorded

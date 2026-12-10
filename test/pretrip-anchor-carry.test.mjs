@@ -118,7 +118,7 @@ const CATALOG = {
 };
 
 globalThis.__anchorBlobTable = {
-  'twize/trip_registry.json': {
+  'twize/fixture-salt/trip_registry.json': {
     BEAU01: { tripId: 'beau01-anchor-suite', role: 'admin', status: 'active' },
   },
   'twize/park_intel_dl_stable.json': {
@@ -165,6 +165,8 @@ console.log = () => {};
 console.warn = () => {};
 // console.error stays live, as in part 1's suite.
 
+
+process.env.BLOB_PATH_SALT = 'fixture-salt';
 const genMod = await import('../api/generateschedule.js');
 const handler = genMod.default;
 const scaffold = await import('../api/scaffold.js');

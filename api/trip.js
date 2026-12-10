@@ -24,9 +24,10 @@ import { readEpisodesForPoll, readBookingDone, bookingEpisodesForGuest, guestCoo
 // Secret path-prefix hardening: the registry and per-trip blobs live
 // behind an unguessable path segment so their fixed public URLs are no
 // longer guessable. All salted key construction lives in
-// api/lib/salt-paths.js (one home): reads try the salted path, then
-// the bare path; writes go to the salted path only. Never log a
-// salted key or full pathname.
+// api/lib/salt-paths.js (one home): there is a single salted tier --
+// reads and writes use the salted path only, and key construction
+// throws when no salt is configured (fail closed, Dec 10, 2026).
+// Never log a salted key or full pathname.
 import { registryReadKeys, registryWriteKey, tripReadKeys, tripWriteKey, draftReadPrefixes, draftWriteKey } from './lib/salt-paths.js';
 
 // --- Registry guard (Claude msg 237 section 2) ------------------------------
@@ -36,14 +37,13 @@ import { registryReadKeys, registryWriteKey, tripReadKeys, tripWriteKey, draftRe
 // and init_registry then wrote that empty object back over the real
 // registry.) The guard therefore has two halves:
 //
-// READS classify every tier: FOUND (blob fetched and parsed), MISSING
-// (no blob at that tier -- fall through to the next read tier), or
-// UNREADABLE (a blob exists but list/fetch/parse failed -- a hard
-// error). An UNREADABLE tier never falls through and never feeds a
-// write: basing a write on an older tier's registry would drop every
-// code added since, and treating it as empty is how registries get
-// clobbered. Callers see readRegistry() throw RegistryUnreadableError,
-// which fails the request before any write can happen.
+// READS classify the one salted tier: FOUND (blob fetched and
+// parsed), MISSING (no blob at the salted key), or UNREADABLE (a blob
+// exists but list/fetch/parse failed -- a hard error). An UNREADABLE
+// registry never feeds a write: treating it as empty is how registries
+// get clobbered. Callers see readRegistry() throw
+// RegistryUnreadableError, which fails the request before any write
+// can happen.
 //
 // WRITES are conditional. updateRegistry(mutate) reads fresh state,
 // applies mutate to that state, and writes back guarded by the ETag of
@@ -51,11 +51,9 @@ import { registryReadKeys, registryWriteKey, tripReadKeys, tripWriteKey, draftRe
 // the list() results carry each blob's etag). A precondition failure
 // means another writer landed first: re-read, re-apply, retry
 // (bounded), then fail loudly -- a mutation is never force-written over
-// a version it did not see. When the registry was found at an older
-// read tier, the write tier (always the earliest read tier) is known
-// empty, so the write is create-only (allowOverwrite: false) -- the
-// writers-first rotation case, where the first post-flip write creates
-// the registry at the new tier from the old tier's data.
+// a version it did not see. When no registry exists yet, the write is
+// create-only (allowOverwrite: false), so a concurrent first write is
+// never silently overwritten either.
 class RegistryUnreadableError extends Error {
   constructor(message) {
     super(message);
@@ -71,41 +69,41 @@ function isPreconditionFailed(e) {
   return !!e && /precondition failed/i.test(e.message || '');
 }
 
-// Reads the registry tier by tier (rotation-safe read order). Resolves
-// { found, key, data, etag }: key is the read key that produced the hit
-// and etag is that blob's current ETag. Throws RegistryUnreadableError
-// when a tier has a blob that cannot be read.
+// Reads the registry at its single salted key. Resolves
+// { found, key, data, etag }: etag is the blob's current ETag. A
+// missing blob is MISSING ({ found: false }); a blob that exists but
+// cannot be listed, fetched, or parsed throws RegistryUnreadableError.
 async function readRegistryState() {
-  for (const key of registryReadKeys()) {
-    let blobs;
-    try {
-      ({ blobs } = await list({ prefix: key }));
-    } catch (e) {
-      throw new RegistryUnreadableError('trip registry list failed: ' + e.message);
-    }
-    if (!blobs || !blobs.length) continue; // MISSING at this tier: fall through.
-    const blob = blobs[0];
-    let resp;
-    try {
-      resp = await fetch(blob.url);
-    } catch (e) {
-      throw new RegistryUnreadableError('trip registry fetch failed: ' + e.message);
-    }
-    if (!resp.ok) {
-      throw new RegistryUnreadableError('trip registry fetch failed (HTTP ' + resp.status + ')');
-    }
-    let data;
-    try {
-      data = await resp.json();
-    } catch (e) {
-      throw new RegistryUnreadableError('trip registry parse failed: ' + e.message);
-    }
-    if (!data || typeof data !== 'object' || Array.isArray(data)) {
-      throw new RegistryUnreadableError('trip registry content is not a JSON object');
-    }
-    return { found: true, key, data, etag: blob.etag || null };
+  const key = registryReadKeys()[0];
+  let blobs;
+  try {
+    ({ blobs } = await list({ prefix: key }));
+  } catch (e) {
+    throw new RegistryUnreadableError('trip registry list failed: ' + e.message);
   }
-  return { found: false, key: null, data: {}, etag: null };
+  if (!blobs || !blobs.length) {
+    return { found: false, key: null, data: {}, etag: null }; // MISSING
+  }
+  const blob = blobs[0];
+  let resp;
+  try {
+    resp = await fetch(blob.url);
+  } catch (e) {
+    throw new RegistryUnreadableError('trip registry fetch failed: ' + e.message);
+  }
+  if (!resp.ok) {
+    throw new RegistryUnreadableError('trip registry fetch failed (HTTP ' + resp.status + ')');
+  }
+  let data;
+  try {
+    data = await resp.json();
+  } catch (e) {
+    throw new RegistryUnreadableError('trip registry parse failed: ' + e.message);
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new RegistryUnreadableError('trip registry content is not a JSON object');
+  }
+  return { found: true, key, data, etag: blob.etag || null };
 }
 
 async function readRegistry() {
@@ -139,9 +137,9 @@ async function updateRegistry(mutate) {
       opts.allowOverwrite = true;
       if (state.etag) opts.ifMatch = state.etag;
     } else {
-      // No blob at the write key (genuine first creation, or the
-      // registry was found at an older read tier): create-only, so a
-      // concurrent first write is never silently overwritten either.
+      // No blob at the write key yet (genuine first creation):
+      // create-only, so a concurrent first write is never silently
+      // overwritten either.
       opts.allowOverwrite = false;
     }
     try {
@@ -152,7 +150,7 @@ async function updateRegistry(mutate) {
       if (isPreconditionFailed(e)) continue; // another writer landed: re-read, re-apply
       if (!state.found || state.key !== registryWriteKey()) {
         // A create-only write failed: if a registry has since appeared
-        // at the write tier, that explains it -- loop and re-apply on
+        // at the write key, that explains it -- loop and re-apply on
         // top of the fresh state instead of failing the request.
         const probe = await readRegistryState().catch(() => null);
         if (probe && probe.found && probe.key === registryWriteKey()) continue;
@@ -255,7 +253,7 @@ function sanitizeJson(text) {
 
 async function readTripBlob(tripId) {
   try {
-    // First tier with any blob wins (rotation-safe read order).
+    // The single salted read key: a blob there is the trip.
     for (const key of tripReadKeys(tripId)) {
       const { blobs } = await list({ prefix: key });
       if (blobs && blobs.length) {
@@ -281,15 +279,13 @@ async function writeTripBlob(tripId, tripData) {
 // Onboarding drafts (Oct 7, 2026 -- Claude's guardrails, load-bearing after
 // the BCDIS2026-A incident): autosave drafts from the onboarding flow live
 // in a SEPARATE blob namespace keyed by trip CODE. A draft write can never
-// touch the live trip blob (twize/trip_<id>.json); a draft becomes a real
-// trip only when the client promotes it through the normal POST save path
-// above. Draft keys are salted exactly like the trip keys (Nov 12, 2026):
-// the blob store is public, so a bare code-derived pathname is itself an
-// access path -- the registry check gates the API route only, never a
-// direct blob fetch. Writes go to the write salt's prefix; reads try
-// each salt tier's prefix in the shared read order, then the bare
-// prefix (same pattern as the trip reads above).
-const DRAFT_PREFIX = 'twize/onboarding-drafts/';
+// touch the live trip blob; a draft becomes a real trip only when the
+// client promotes it through the normal POST save path above. Draft keys
+// are salted exactly like the trip keys (Nov 12, 2026): the blob store is
+// public, so a code-derived pathname without the salt segment would itself
+// be an access path -- the registry check gates the API route only, never
+// a direct blob fetch. Writes and reads both use the single salted prefix
+// from api/lib/salt-paths.js (same pattern as the trip reads above).
 const draftKey = draftWriteKey;
 
 // Log-safe rendering of a trip code for [trip-draft] lines: the code
@@ -316,8 +312,7 @@ async function writeDraftBlob(code, payload) {
 // and take the newest by upload time.
 async function readDraftBlob(code) {
   try {
-    // First tier holding the draft wins (rotation-safe read order,
-    // same as readTripBlob).
+    // The single salted drafts prefix (same pattern as readTripBlob).
     for (const prefix of draftReadPrefixes()) {
       const found = await readDraftBlobAt(prefix, code);
       if (found) return found;
@@ -1102,9 +1097,8 @@ export default async function handler(req, res) {
           if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(body.tripId)) {
             return res.status(400).json({ error: 'Invalid tripId' });
           }
-          // The write key plus every read tier's key, always: a trip's
-          // blob may live under any of them across a salt rotation, and
-          // the resolution must not depend on a salt staying set.
+          // The trip's salted key: the write key and the single read
+          // key are the same path (the Set keeps the union literal).
           familyKeys = [...new Set([tripWriteKey(body.tripId), ...tripReadKeys(body.tripId)])];
           targetLabel = 'trip:' + body.tripId;
         } else if (body.target === 'current_schedule') {

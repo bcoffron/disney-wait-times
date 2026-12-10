@@ -10,8 +10,8 @@
 // GET /api/trip?code=.
 //
 // Auth mirrors api/push-test.js's session discipline exactly: the
-// registry resolves the session from the presented code (salted-first
-// / bare-fallback read, 60s cache); the code's suffix is never
+// registry resolves the session from the presented code (salted
+// read, 60s cache); the code's suffix is never
 // parsed and a client-sent role is never read. Writes require an
 // ACTIVE, unexpired session -- leader OR guest (both use the map);
 // unknown code -> 401, known-but-inactive/expired -> 403. The admin
@@ -43,7 +43,7 @@ const DIAG_BODY_MAX = 96 * 1024;
 const DIAG_MAX_PER_POST = 5;
 
 // ---- Registry-backed session resolution (restoration step ii) ------------
-// Identical shape to api/push-test.js: salted-first / bare-fallback
+// Identical shape to api/push-test.js: salted
 // registry read, 60s cache; role resolved SERVER-SIDE from the registry
 // entry -- the presented code is only the lookup key.
 let _authRegCache = null, _authRegCacheAt = 0;

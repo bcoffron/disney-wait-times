@@ -73,7 +73,7 @@ export function pruneCapSends(sends, nowMs) {
 
 // ---- Registry-backed session resolution (restoration step ii) ------------
 // Identical shape to api/ai.js / generateschedule.js / reoptimize.js:
-// salted-first / bare-fallback registry read, 60s cache; role resolved
+// salted registry read, 60s cache; role resolved
 // SERVER-SIDE from the registry entry -- the presented code is only the
 // lookup key, its suffix is never parsed, client-sent role never read.
 let _authRegCache = null, _authRegCacheAt = 0;
