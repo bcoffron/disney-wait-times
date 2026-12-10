@@ -22,6 +22,13 @@
 //    counter; every admitted forced run records a gate-forced-allowance
 //    verdict, a refused one records the exhaustion, and neither refusal
 //    text advertises an override.
+//  - conditional increment (Claude msg 245): the allowance counter is
+//    incremented on the registry pattern -- read with the blob's ETag,
+//    write back with ifMatch, re-read and re-check per attempt, bounded
+//    at 3, create-only for the day's first press. A burst of
+//    simultaneous presses serializes on the ETag instead of all
+//    reading the same count and passing together; a press that cannot
+//    be counted exactly within the bound fails closed.
 //
 // The @vercel/blob import is redirected to the in-memory stub via
 // test/stub-hooks.mjs; Anthropic is stubbed at the fetch layer, like the
@@ -42,6 +49,9 @@ process.env.VERCEL_GIT_COMMIT_SHA = 'test-commit-sha';
 const cronCache = await import('../api/cron-cache.js');
 const handler = cronCache.default;
 const buildAllSections = cronCache.buildAllSections;
+// The stub's precondition error class (the module the hooks redirect
+// '@vercel/blob' to), for arming persistent write contention.
+const { BlobPreconditionFailedError } = await import('./stubs/vercel-blob.mjs');
 
 // ---- fetch stub -----------------------------------------------------------
 let anthropicScript = [];
@@ -301,6 +311,90 @@ test('forced allowance: a new day resets the allowance', async () => {
   await handler({ method: 'GET', headers: AUTH, query: { key: 'events_intel', force: '1' } }, res);
   assert.equal(res.statusCode, 200, "yesterday's exhausted allowance does not block today: " + JSON.stringify(res.body));
   assert.equal(stored('twize/forced_run_count_' + today + '.json')?.count, 1, "today's counter starts fresh");
+});
+
+// ---- forced-run allowance: conditional increment (msg 245) ------------------
+
+test('forced allowance burst: 20 simultaneous presses admit exactly 10 and count exactly 10', async () => {
+  reset(Array.from({ length: 20 }, () => textResp()));
+  const today = new Date().toISOString().slice(0, 10);
+  // Fire all twenty presses without awaiting between them: every one
+  // is in flight before any gate decision completes, so the presses
+  // contend on the counter exactly as a parallel caller would.
+  const ress = [];
+  const pending = [];
+  for (let i = 0; i < 20; i++) {
+    const res = mockRes();
+    ress.push(res);
+    pending.push(handler({ method: 'GET', headers: AUTH, query: { key: 'events_intel', force: '1' } }, res));
+  }
+  await Promise.all(pending);
+  const admitted = ress.filter((r) => r.statusCode === 200);
+  const refused = ress.filter((r) => r.statusCode === 429);
+  assert.equal(admitted.length, 10, 'exactly the allowance is admitted (got ' + admitted.length + ' admitted, ' + refused.length + ' refused)');
+  assert.equal(refused.length, 10, 'the rest of the burst is refused');
+  for (const r of refused) assert.match(r.body.error, /Manual rebuild allowance reached/, 'burst refusals use the plain allowance text');
+  assert.equal(anthropicRequests.length, 10, 'only the admitted presses built');
+  assert.equal(stored('twize/forced_run_count_' + today + '.json').count, 10, 'the stored count is exactly the allowance -- no overshoot, no lost press');
+  const gateRecs = gateRecords('forced-allowance');
+  const admittedRecs = gateRecs.filter((r) => r.rec.outcome === 'allowance-admitted');
+  assert.equal(admittedRecs.length, 10, 'one admission record per admitted press');
+  assert.deepEqual(admittedRecs.map((r) => r.rec.count).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'admissions counted 1..10 with no duplicates or gaps');
+  assert.equal(gateRecs.filter((r) => r.rec.outcome === 'allowance-exhausted').length, 10, 'one exhaustion record per refused press');
+});
+
+test('forced allowance: a press that loses the write race retries and counts exactly once', async () => {
+  reset([textResp()]);
+  const today = new Date().toISOString().slice(0, 10);
+  const key = 'twize/forced_run_count_' + today + '.json';
+  seed(key, { count: 3, lastRun: new Date().toISOString() });
+  globalThis.__blobState.blobs.get(key).etag = 'etag-seed';
+  // A concurrent writer lands between this press's read and its
+  // conditional write: the stored version changes (new ETag, same
+  // count), so the press's ifMatch is stale when its put arrives.
+  // The hook is one-shot and the run's start record is put before the
+  // gate, so the hook re-arms itself until the counter's put arrives.
+  const interfere = async (pathname) => {
+    if (pathname !== key) {
+      globalThis.__blobState.putInterference = interfere;
+      return;
+    }
+    const e = globalThis.__blobState.blobs.get(key);
+    e.etag = 'etag-concurrent';
+    e.uploadedAt = new Date().toISOString();
+  };
+  globalThis.__blobState.putInterference = interfere;
+  const res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { key: 'events_intel', force: '1' } }, res);
+  assert.equal(res.statusCode, 200, 'the press is admitted after retrying on the fresh version: ' + JSON.stringify(res.body));
+  assert.equal(stored(key).count, 4, 'the press counted exactly once (3 + 1, not 3 + 2)');
+  const counterPuts = (globalThis.__blobState.putCalls || []).filter((p) => p === key);
+  assert.equal(counterPuts.length, 2, 'the conflicted attempt and the successful retry both reached the store');
+  const admittedRecs = gateRecords('forced-allowance').filter((r) => r.rec.outcome === 'allowance-admitted');
+  assert.equal(admittedRecs.length, 1);
+  assert.equal(admittedRecs[0].rec.count, 4, 'the gate record carries the retried count');
+});
+
+test('forced allowance: persistent write contention fails closed -- refused, count unchanged', async () => {
+  reset([]);
+  const today = new Date().toISOString().slice(0, 10);
+  const key = 'twize/forced_run_count_' + today + '.json';
+  seed(key, { count: 3, lastRun: new Date().toISOString() });
+  globalThis.__blobState.blobs.get(key).etag = 'etag-seed';
+  // Every write to the counter loses the race: the press can never be
+  // counted exactly, so it must not be admitted uncounted.
+  globalThis.__blobState.putFaults = new Map([[key, new BlobPreconditionFailedError()]]);
+  const res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { key: 'events_intel', force: '1' } }, res);
+  assert.equal(res.statusCode, 429, 'a press that cannot be counted exactly is refused, not admitted');
+  assert.match(res.body.error, /Manual rebuild allowance reached/, 'the refusal uses the allowance-exhausted shape: ' + res.body.error);
+  assert.equal(anthropicRequests.length, 0, 'the refused press built nothing');
+  assert.equal(stored(key).count, 3, 'the stored count is unchanged');
+  const refusedRecs = gateRecords('forced-allowance').filter((r) => r.rec.outcome === 'allowance-exhausted');
+  assert.equal(refusedRecs.length, 1, 'the failure is recorded as a gate verdict');
+  assert.equal(refusedRecs[0].rec.allowance, 10);
+  const ends = allRecords().filter((r) => r.kind === 'end');
+  assert.equal(ends[ends.length - 1].rec.outcome, 'allowance-exhausted', 'the refused run closes with the exhaustion outcome');
 });
 
 // ---- sweep ------------------------------------------------------------------
