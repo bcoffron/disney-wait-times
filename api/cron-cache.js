@@ -2605,8 +2605,9 @@ async function runSweep(apiKey) {
 // on every attempt, bounded at 3 attempts. First creation of a day's
 // counter is create-only (allowOverwrite: false). A press whose
 // increment cannot land exactly within the bound fails closed: it is
-// refused with the allowance-exhausted shape rather than admitted
-// uncounted.
+// refused rather than admitted uncounted -- with the allowance-
+// exhausted verdict shape, but a contention-specific response text
+// (the allowance was not reached; see the handler and msg 247).
 function isPreconditionFailed(e) {
   const C = blobSdk.BlobPreconditionFailedError;
   if (C && e instanceof C) return true;
@@ -2624,8 +2625,9 @@ const FORCED_COUNTER_ATTEMPTS = 3;
 //      allowance (count is what the deciding attempt actually read)
 //   { admitted: false, count, conflict: true } -- every attempt lost
 //      the write race; count is the last count an attempt read. The
-//      caller refuses with the exhausted shape: a press that cannot
-//      be counted exactly is not admitted.
+//      caller refuses (a press that cannot be counted exactly is not
+//      admitted) with the exhausted VERDICT shape but its own response
+//      text: the allowance was not reached on this path (msg 247).
 // Non-contention failures (list/fetch/store errors) throw, as before:
 // the caller's catch keeps the pre-existing log-and-proceed behavior
 // for infrastructure errors. Contention is the only new failure mode,
@@ -2791,7 +2793,14 @@ export default async function handler(req, res) {
       if (activeRun) activeRun.runCount = gate.count;
       await recordGateVerdict('forced-allowance', 'allowance-exhausted', { count: gate.count, allowance: FORCED_RUN_ALLOWANCE });
       await endRun('allowance-exhausted', { runCount: gate.count });
-      return res.status(429).json({ error: 'Manual rebuild allowance reached. Max ' + FORCED_RUN_ALLOWANCE + ' forced runs per day; scheduled runs are unaffected.' });
+      // The verdict above is the frozen exhausted shape on both refusal
+      // paths (the watchdog reads the verdict, not this text), but the
+      // response text differs (Claude msg 247): on the contention path
+      // the allowance was NOT reached -- simultaneous presses collided --
+      // so the press gets its own message instead of a false count.
+      return res.status(429).json({ error: gate.conflict
+        ? 'Too many simultaneous manual rebuilds. Try again in a moment.'
+        : 'Manual rebuild allowance reached. Max ' + FORCED_RUN_ALLOWANCE + ' forced runs per day; scheduled runs are unaffected.' });
     }
     if (gate && gate.admitted) {
       if (activeRun) activeRun.runCount = gate.count;
