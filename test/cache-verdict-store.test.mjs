@@ -16,6 +16,12 @@
 //    failure or a stale built_at under the builder's own freshness
 //    checks, skips in-flight legs, marks heals catchUp (mode 'sweep'),
 //    and owns 30-day retention under the verdict prefix only.
+//  - forced-run allowance (Claude msg 243 ruling; Beau's pick, Dec 10,
+//    2026): force=1 skips the scheduled run cap but draws from its own
+//    daily allowance of 10, counted at the gate on its own per-day
+//    counter; every admitted forced run records a gate-forced-allowance
+//    verdict, a refused one records the exhaustion, and neither refusal
+//    text advertises an override.
 //
 // The @vercel/blob import is redirected to the in-memory stub via
 // test/stub-hooks.mjs; Anthropic is stubbed at the fetch layer, like the
@@ -148,17 +154,26 @@ test('verdict records are write-once shaped and a clean run closes with an end r
   await handler({ method: 'GET', headers: AUTH, query: { key: 'events_intel', force: '1' } }, res);
   assert.equal(res.statusCode, 200, JSON.stringify(res.body));
   const recs = allRecords().sort((a, b) => a.seq - b.seq);
-  assert.deepEqual(recs.map((r) => r.kind), ['start', 'section-events_intel', 'end']);
+  // The forced run records its allowance use as a gate verdict between
+  // the start and section records (msg 243: admitted forced runs record
+  // allowance use via the gate-verdict mechanism).
+  assert.deepEqual(recs.map((r) => r.kind), ['start', 'gate-forced-allowance', 'section-events_intel', 'end']);
   const pathRe = /^twize\/verdicts\/\d{4}-\d{2}-\d{2}\/events_intel\/[^/]+\/\d{3}-[a-z0-9_-]+\.json$/;
   for (const r of recs) assert.match(r.pathname, pathRe, 'layout: ' + r.pathname);
   assert.equal(new Set(recs.map((r) => r.pathname)).size, recs.length, 'record paths are unique (write-once)');
-  const verdict = recs[1].rec;
+  // recs[1] is the allowance gate record; the section verdict follows it.
+  assert.equal(recs[1].rec.type, 'gate');
+  assert.equal(recs[1].rec.gate, 'forced-allowance');
+  assert.equal(recs[1].rec.outcome, 'allowance-admitted');
+  assert.equal(recs[1].rec.count, 1);
+  assert.equal(recs[1].rec.allowance, 10);
+  const verdict = recs[2].rec;
   assert.equal(verdict.type, 'verdict');
   assert.equal(verdict.outcome, 'ok');
   assert.equal(verdict.mode, 'primary');
   assert.equal(verdict.catchUp, false);
   assert.equal(verdict.runId, recs[0].runId);
-  assert.equal(recs[2].rec.outcome, 'ok');
+  assert.equal(recs[3].rec.outcome, 'ok');
   assert.equal(globalThis.__blobState.blobs.has('twize/cache_verdicts.json'), false);
 });
 
@@ -190,6 +205,102 @@ test('fanout deferral: gate verdict names the deferred sections and the remainde
   assert.equal(r2.built, 2, JSON.stringify(r2));
   assert.deepEqual(r2.remaining, []);
   assert.equal(globalThis.__blobState.blobs.has('twize/fanout_remainder_park_intel_dl_stable.json'), false, 'remainder cleared once the fanout completes');
+});
+
+// ---- forced-run allowance (msg 243) ------------------------------------------
+
+function gateRecords(gate) {
+  return allRecords().filter((r) => r.kind === 'gate-' + gate);
+}
+
+test('forced allowance: runs 1-10 are admitted and recorded, the 11th is refused plainly and builds nothing', async () => {
+  reset(Array.from({ length: 10 }, () => textResp()));
+  const today = new Date().toISOString().slice(0, 10);
+  for (let i = 1; i <= 10; i++) {
+    const res = mockRes();
+    await handler({ method: 'GET', headers: AUTH, query: { key: 'events_intel', force: '1' } }, res);
+    assert.equal(res.statusCode, 200, 'forced run ' + i + ' admitted: ' + JSON.stringify(res.body));
+  }
+  assert.equal(anthropicRequests.length, 10, 'each admitted forced run built once');
+  // Every admitted forced run recorded its allowance use as a gate verdict.
+  const admitted = gateRecords('forced-allowance').filter((r) => r.rec.outcome === 'allowance-admitted');
+  assert.equal(admitted.length, 10, 'one gate record per admitted forced run');
+  assert.deepEqual(admitted.map((r) => r.rec.count).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'gate records carry the running count');
+  for (const r of admitted) assert.equal(r.rec.allowance, 10, 'gate records carry the allowance');
+  assert.equal(stored('twize/forced_run_count_' + today + '.json').count, 10, 'allowance counter at 10');
+  // The 11th press is refused at the gate, before any build work.
+  const putsBefore = (globalThis.__blobState.putCalls || []).length;
+  const res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { key: 'events_intel', force: '1' } }, res);
+  assert.equal(res.statusCode, 429);
+  assert.match(res.body.error, /allowance/i, 'refusal names the allowance: ' + res.body.error);
+  assert.match(res.body.error, /scheduled runs are unaffected/i, 'refusal states scheduled runs are unaffected');
+  assert.doesNotMatch(res.body.error, /force=1|override/i, 'refusal presents no override');
+  assert.equal(anthropicRequests.length, 10, 'refused run made no model call');
+  const newPuts = (globalThis.__blobState.putCalls || []).slice(putsBefore);
+  assert.deepEqual(newPuts.filter((p) => p === 'twize/events_intel.json'), [], 'refused run wrote no build payload');
+  const refused = gateRecords('forced-allowance').filter((r) => r.rec.outcome === 'allowance-exhausted');
+  assert.equal(refused.length, 1, 'the refusal is recorded as a gate verdict');
+  assert.equal(refused[0].rec.count, 10);
+  assert.equal(refused[0].rec.allowance, 10);
+  const ends = allRecords().filter((r) => r.kind === 'end');
+  assert.equal(ends[ends.length - 1].rec.outcome, 'allowance-exhausted', 'the refused run closes with the exhaustion outcome');
+  assert.equal(stored('twize/forced_run_count_' + today + '.json').count, 10, 'a refused press consumes nothing');
+});
+
+test('forced allowance: forced runs never touch the scheduled cap counter', async () => {
+  reset(Array.from({ length: 11 }, () => textResp()));
+  const today = new Date().toISOString().slice(0, 10);
+  for (let i = 0; i < 10; i++) {
+    const res = mockRes();
+    await handler({ method: 'GET', headers: AUTH, query: { key: 'events_intel', force: '1' } }, res);
+    assert.equal(res.statusCode, 200);
+  }
+  assert.equal(globalThis.__blobState.blobs.has('twize/daily_run_count_' + today + '.json'), false, 'ten forced runs left the scheduled counter unwritten');
+  const res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { key: 'events_intel' } }, res);
+  assert.equal(res.statusCode, 200, 'a scheduled run is still admitted under its own cap: ' + JSON.stringify(res.body));
+  assert.equal(stored('twize/daily_run_count_' + today + '.json').count, 1, 'the scheduled run consumed exactly one scheduled unit');
+});
+
+test('forced allowance: scheduled runs never consume the allowance', async () => {
+  reset([textResp(), textResp(), textResp()]);
+  const today = new Date().toISOString().slice(0, 10);
+  for (let i = 0; i < 2; i++) {
+    const res = mockRes();
+    await handler({ method: 'GET', headers: AUTH, query: { key: 'events_intel' } }, res);
+    assert.equal(res.statusCode, 200);
+  }
+  assert.equal(globalThis.__blobState.blobs.has('twize/forced_run_count_' + today + '.json'), false, 'scheduled runs left the allowance counter unwritten');
+  const res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { key: 'events_intel', force: '1' } }, res);
+  assert.equal(res.statusCode, 200);
+  const admitted = gateRecords('forced-allowance').filter((r) => r.rec.outcome === 'allowance-admitted');
+  assert.equal(admitted.length, 1);
+  assert.equal(admitted[0].rec.count, 1, 'the first forced run of the day counts from 1');
+});
+
+test('run-cap 429 text no longer advertises force as an override (msg 243)', async () => {
+  reset([]);
+  const today = new Date().toISOString().slice(0, 10);
+  seed('twize/daily_run_count_' + today + '.json', { count: 7, lastRun: new Date().toISOString() });
+  const res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { key: 'events_intel' } }, res);
+  assert.equal(res.statusCode, 429);
+  assert.doesNotMatch(res.body.error, /force=1/i, 'no force instruction in the scheduled-cap refusal: ' + res.body.error);
+  assert.doesNotMatch(res.body.error, /override/i, 'no override advertisement in the scheduled-cap refusal');
+  assert.match(res.body.error, /Daily run cap reached\. Max 7 cron runs per day\./, 'the cap is stated plainly');
+});
+
+test('forced allowance: a new day resets the allowance', async () => {
+  reset([textResp()]);
+  const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const today = new Date().toISOString().slice(0, 10);
+  seed('twize/forced_run_count_' + yesterday + '.json', { count: 10, lastRun: new Date(Date.now() - 3600000).toISOString() });
+  const res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { key: 'events_intel', force: '1' } }, res);
+  assert.equal(res.statusCode, 200, "yesterday's exhausted allowance does not block today: " + JSON.stringify(res.body));
+  assert.equal(stored('twize/forced_run_count_' + today + '.json')?.count, 1, "today's counter starts fresh");
 });
 
 // ---- sweep ------------------------------------------------------------------
