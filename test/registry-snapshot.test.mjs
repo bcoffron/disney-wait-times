@@ -1,22 +1,41 @@
-// Tests for the registry recovery snapshot (Dec 10, 2026, Claude
-// msg 243): PR #186 made a MISSING registry refuse recreation while
-// trip blobs exist, which keeps recovery possible -- this pass gives
-// recovery a source. The daily sweep (api/cron-cache.js runSweep)
-// reads the registry through the guarded read path
-// (api/lib/registry.js readRegistryState) and, when it is FOUND,
-// writes its exact content to the snapshot key (a sibling of the
-// registry key in api/lib/salt-paths.js). Restore is a single copy
-// back. The pins:
-//   (a) FOUND registry -> a snapshot whose content equals the registry
-//       content byte for byte, at the salted snapshot key, recorded
-//       in the sweep summary;
-//   (b) MISSING registry -> NO snapshot write, and the sweep summary
-//       records the anomaly (a missing registry at sweep time is the
-//       signal the watchdog exists to surface);
+// Tests for the registry recovery snapshots (Dec 10, 2026, Claude
+// msg 243; dated generations per Claude msg 245): PR #186 made a
+// MISSING registry refuse recreation while trip blobs exist, which
+// keeps recovery possible -- this pass gives recovery a source, and
+// the follow-up keeps that source from being a single thin file. The
+// daily sweep (api/cron-cache.js runSweep) reads the registry through
+// the guarded read path (api/lib/registry.js readRegistryState) and,
+// when it is FOUND, writes its exact content to a DATED snapshot --
+// trip_registry.snapshot.<YYYY-MM-DD>.json, a sibling of the registry
+// key in api/lib/salt-paths.js, dated by the sweep run's UTC date.
+// The sweep keeps the newest 7 dated generations and removes the
+// legacy undated snapshot key (#188) once a dated generation exists.
+// Restore is a single copy of the newest dated generation back to
+// the registry key. The pins:
+//   (a) FOUND registry -> a dated snapshot whose content equals the
+//       registry content byte for byte, at the salted dated key,
+//       recorded in the sweep summary; the undated key is NOT used;
+//   (b) MISSING registry -> NO snapshot write of any kind, and the
+//       sweep summary records the anomaly (a missing registry at
+//       sweep time is the signal the watchdog exists to surface);
 //   (c) UNREADABLE registry -> same as (b);
 //   (d) snapshot write failure -> the sweep still completes its other
 //       work and records the failure in the summary (loud in the
-//       record, not fatal to the sweep).
+//       record, not fatal to the sweep);
+//   (e) two generations on different dates coexist, each holding its
+//       own day's registry content;
+//   (f) eight generations prune to the newest 7;
+//   (g) the legacy undated key is deleted in the run that first
+//       writes a dated generation;
+//   (h) a code-count DROP versus the newest prior generation is
+//       recorded as an anomaly (summary + failures, the watchdog
+//       channel) with both counts -- and the snapshot still writes
+//       and the sweep's other work still completes (alert only);
+//   (i) equal or increased code counts record no anomaly (both
+//       counts are still recorded);
+//   (j) RESTORE PROOF: seed -> sweep -> delete the registry ->
+//       restore from the newest dated generation by the documented
+//       steps -> the codes resolve through the guarded read.
 //
 // The @vercel/blob import is redirected to the in-memory stub via
 // test/stub-hooks.mjs; Anthropic is stubbed at the fetch layer, like
@@ -39,8 +58,15 @@ const SALT = 'snapshot-test-salt';
 const REG_KEY = 'twize/' + SALT + '/trip_registry.json';
 const SNAP_KEY = 'twize/' + SALT + '/trip_registry.snapshot.json';
 
+function daysAgoYmd(n) { return new Date(Date.now() - n * 86400000).toISOString().slice(0, 10); }
+function datedKey(ymd) { return 'twize/' + SALT + '/trip_registry.snapshot.' + ymd + '.json'; }
+const TODAY = daysAgoYmd(0);
+const DATED_KEY = datedKey(TODAY);
+const DATED_NAME_RE = /trip_registry\.snapshot\.\d{4}-\d{2}-\d{2}\.json$/;
+
 const cronCache = await import('../api/cron-cache.js');
 const handler = cronCache.default;
+const { readRegistryState } = await import('../api/lib/registry.js');
 
 // ---- fetch stub -----------------------------------------------------------
 let anthropicScript = [];
@@ -87,6 +113,12 @@ function seed(pathname, obj) {
 function rawBody(pathname) {
   const e = globalThis.__blobState.blobs.get(pathname);
   return e ? e.body : null;
+}
+function datedKeysPresent() {
+  return [...globalThis.__blobState.blobs.keys()].filter((p) => DATED_NAME_RE.test(p)).sort();
+}
+function snapshotPutCalls() {
+  return globalThis.__blobState.putCalls.filter((p) => p.includes('trip_registry.snapshot'));
 }
 function textResp(text) {
   return {
@@ -149,8 +181,11 @@ function seedFreshWorld(opts) {
 // printed, spaces inside objects): the snapshot must carry the exact
 // bytes, not a re-serialization of the parsed registry.
 const REGISTRY_TEXT = '{\n  "SNAP01": { "tripId": "snap-trip-1", "role": "admin", "status": "active", "guestCode": "SNAP01-G" },\n  "SNAP01-G": { "tripId": "snap-trip-1", "role": "guest", "status": "active", "leaderCode": "SNAP01", "pairedAt": "2026-01-01T00:00:00.000Z" }\n}';
+const REGISTRY_TEXT_1CODE = '{\n  "SNAP01": { "tripId": "snap-trip-1", "role": "admin", "status": "active", "guestCode": "SNAP01-G" }\n}';
+const REGISTRY_TEXT_3CODES = '{\n  "SNAP01": { "tripId": "snap-trip-1", "role": "admin", "status": "active", "guestCode": "SNAP01-G" },\n  "SNAP01-G": { "tripId": "snap-trip-1", "role": "guest", "status": "active", "leaderCode": "SNAP01", "pairedAt": "2026-01-01T00:00:00.000Z" },\n  "SNAP02": { "tripId": "snap-trip-2", "role": "admin", "status": "active", "guestCode": "SNAP02-G" }\n}';
+const REGISTRY_TEXT_ALT2 = '{\n  "SNAP01": { "tripId": "snap-trip-1", "role": "admin", "status": "active", "guestCode": "SNAP01-G" },\n  "SNAP01-G": { "tripId": "snap-trip-1", "role": "guest", "status": "active", "leaderCode": "SNAP01", "pairedAt": "2026-02-02T00:00:00.000Z" }\n}';
 
-test('(a) sweep snapshots a FOUND registry byte-for-byte at the salted snapshot key', async () => {
+test('(a) sweep snapshots a FOUND registry byte-for-byte at the salted DATED snapshot key', async () => {
   reset([]);
   seedFreshWorld({});
   seed(REG_KEY, REGISTRY_TEXT);
@@ -158,9 +193,12 @@ test('(a) sweep snapshots a FOUND registry byte-for-byte at the salted snapshot 
   await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
   assert.equal(res.statusCode, 200, JSON.stringify(res.body));
   assert.equal(anthropicRequests.length, 0, 'an all-fresh world builds nothing');
-  assert.equal(rawBody(SNAP_KEY), REGISTRY_TEXT, 'snapshot content equals the registry content exactly');
+  assert.equal(rawBody(DATED_KEY), REGISTRY_TEXT, 'dated snapshot content equals the registry content exactly');
+  assert.equal(rawBody(SNAP_KEY), null, 'the legacy undated key is never written');
+  assert.equal(snapshotPutCalls().includes(SNAP_KEY), false, 'no put to the undated key');
   assert.equal(res.body.sweep.registrySnapshot.status, 'written');
   assert.equal(res.body.sweep.registrySnapshot.codes, 2);
+  assert.equal(res.body.sweep.registrySnapshot.date, TODAY);
   const summary = allRecords().find((r) => r.kind === 'sweep-summary');
   assert.ok(summary, 'sweep-summary record written');
   assert.equal(summary.rec.registrySnapshot.status, 'written');
@@ -173,8 +211,9 @@ test('(b) sweep with a MISSING registry writes no snapshot and records the anoma
   // No registry seeded anywhere: at sweep time the registry is MISSING.
   const res = mockRes();
   await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
+  assert.equal(rawBody(DATED_KEY), null, 'an absence is never snapshotted');
   assert.equal(rawBody(SNAP_KEY), null, 'an absence is never snapshotted');
-  assert.equal(globalThis.__blobState.putCalls.includes(SNAP_KEY), false, 'no snapshot put attempted');
+  assert.deepEqual(snapshotPutCalls(), [], 'no snapshot put of any kind attempted');
   assert.equal(res.body.sweep.registrySnapshot.status, 'missing');
   // The anomaly is loud: it lands in the sweep's failures, so the run
   // closes as a failure and the watchdog sees it.
@@ -194,8 +233,9 @@ test('(c) sweep with an UNREADABLE registry writes no snapshot and records the a
   seed(REG_KEY, '{not json');
   const res = mockRes();
   await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
+  assert.equal(rawBody(DATED_KEY), null, 'an unreadable registry is never snapshotted');
   assert.equal(rawBody(SNAP_KEY), null, 'an unreadable registry is never snapshotted');
-  assert.equal(globalThis.__blobState.putCalls.includes(SNAP_KEY), false, 'no snapshot put attempted');
+  assert.deepEqual(snapshotPutCalls(), [], 'no snapshot put of any kind attempted');
   assert.equal(res.body.sweep.registrySnapshot.status, 'unreadable');
   assert.equal(res.statusCode, 500, JSON.stringify(res.body));
   assert.ok(res.body.sweep.failures.some((f) => f.key === 'registry_snapshot'), 'failure entry names the snapshot step');
@@ -209,11 +249,11 @@ test('(d) a failed snapshot write is recorded but the sweep completes its other 
   reset([textResp('2027-01-01 | DCA | Stub Event | 9:00 PM\n2027-01-02 | DL | Second Stub Event | fireworks at 9:30 PM, weather permitting')]);
   seedFreshWorld({ eventsStale: true, oldVerdict: true });
   seed(REG_KEY, REGISTRY_TEXT);
-  globalThis.__blobState.putFaults.set(SNAP_KEY, new Error('snapshot put boom'));
+  globalThis.__blobState.putFaults.set(DATED_KEY, new Error('snapshot put boom'));
   const res = mockRes();
   await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
   assert.equal(res.statusCode, 200, JSON.stringify(res.body));
-  assert.equal(rawBody(SNAP_KEY), null, 'the failed write stored nothing');
+  assert.equal(rawBody(DATED_KEY), null, 'the failed write stored nothing');
   assert.equal(res.body.sweep.registrySnapshot.status, 'write-failed');
   assert.match(res.body.sweep.registrySnapshot.error, /snapshot put boom/);
   assert.deepEqual(res.body.sweep.failures, [], 'a snapshot write failure is not a sweep failure');
@@ -225,4 +265,134 @@ test('(d) a failed snapshot write is recorded but the sweep completes its other 
   assert.ok(summary, 'sweep-summary record written');
   assert.equal(summary.rec.registrySnapshot.status, 'write-failed');
   assert.equal(summary.rec.outcome, 'ok');
+});
+
+test('(e) two generations on different dates coexist, each with its own day\'s content', async () => {
+  reset([]);
+  seedFreshWorld({});
+  // Yesterday's generation, holding yesterday's smaller registry.
+  seed(datedKey(daysAgoYmd(1)), REGISTRY_TEXT_1CODE);
+  seed(REG_KEY, REGISTRY_TEXT);
+  const res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(rawBody(DATED_KEY), REGISTRY_TEXT, 'today\'s generation holds today\'s registry');
+  assert.equal(rawBody(datedKey(daysAgoYmd(1))), REGISTRY_TEXT_1CODE, 'yesterday\'s generation is untouched');
+  assert.deepEqual(datedKeysPresent(), [datedKey(daysAgoYmd(1)), DATED_KEY].sort());
+  assert.equal(res.body.sweep.registrySnapshot.priorCodes, 1, 'the prior generation was compared');
+  assert.equal(res.body.sweep.registrySnapshot.codeDrop, undefined, 'growth is not an anomaly');
+});
+
+test('(f) eight generations prune to the newest 7', async () => {
+  reset([]);
+  seedFreshWorld({});
+  for (let n = 1; n <= 7; n++) seed(datedKey(daysAgoYmd(n)), '{}');
+  seed(REG_KEY, REGISTRY_TEXT);
+  const res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  const expected = [0, 1, 2, 3, 4, 5, 6].map((n) => datedKey(daysAgoYmd(n))).sort();
+  assert.deepEqual(datedKeysPresent(), expected, 'today plus the six newest priors survive');
+  assert.equal(rawBody(datedKey(daysAgoYmd(7))), null, 'the oldest generation was pruned');
+  assert.ok(globalThis.__blobState.delCalls.includes('https://blob.test/' + datedKey(daysAgoYmd(7))), 'prune deleted the oldest by URL');
+  assert.equal(res.body.sweep.registrySnapshot.generationsPruned, 1);
+});
+
+test('(g) the legacy undated snapshot key is removed once a dated generation exists', async () => {
+  reset([]);
+  seedFreshWorld({});
+  seed(SNAP_KEY, 'legacy undated snapshot bytes');
+  seed(REG_KEY, REGISTRY_TEXT);
+  const res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(rawBody(DATED_KEY), REGISTRY_TEXT, 'the dated generation was written');
+  assert.equal(rawBody(SNAP_KEY), null, 'the legacy key no longer lingers as a stale restore candidate');
+  assert.ok(globalThis.__blobState.delCalls.includes('https://blob.test/' + SNAP_KEY), 'legacy key deleted by URL');
+  assert.equal(res.body.sweep.registrySnapshot.legacySnapshotRemoved, true);
+});
+
+test('(h) a code-count DROP records the anomaly with both counts -- and the snapshot still writes', async () => {
+  reset([]);
+  seedFreshWorld({ oldVerdict: true });
+  // Yesterday's generation knew 3 codes; today's registry has 2.
+  seed(datedKey(daysAgoYmd(1)), REGISTRY_TEXT_3CODES);
+  seed(REG_KEY, REGISTRY_TEXT);
+  const res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
+  // Alert only: the snapshot still wrote, byte for byte...
+  assert.equal(rawBody(DATED_KEY), REGISTRY_TEXT, 'the snapshot writes even when the count dropped');
+  assert.equal(res.body.sweep.registrySnapshot.status, 'written');
+  // ...both counts are in the sweep record...
+  assert.equal(res.body.sweep.registrySnapshot.priorCodes, 3);
+  assert.equal(res.body.sweep.registrySnapshot.codes, 2);
+  assert.deepEqual(res.body.sweep.registrySnapshot.codeDrop, { priorCodes: 3, codes: 2 });
+  // ...the anomaly travels the watchdog channel (the failures list,
+  // exactly like MISSING/UNREADABLE)...
+  assert.ok(res.body.sweep.failures.some((f) => f.key === 'registry_snapshot' && /dropped/.test(f.error || '') && /3/.test(f.error) && /2/.test(f.error)), 'failure entry names the drop with both counts');
+  assert.equal(res.statusCode, 500, JSON.stringify(res.body));
+  // ...and the rest of the sweep still completed its work.
+  assert.equal(res.body.sweep.retentionDeleted, 1);
+  const summary = allRecords().find((r) => r.kind === 'sweep-summary');
+  assert.ok(summary, 'sweep-summary record written');
+  assert.equal(summary.rec.registrySnapshot.priorCodes, 3);
+  assert.deepEqual(summary.rec.registrySnapshot.codeDrop, { priorCodes: 3, codes: 2 });
+});
+
+test('(i) equal or increased code counts record both counts and no anomaly', async () => {
+  // Equal: same count, different bytes.
+  reset([]);
+  seedFreshWorld({});
+  seed(datedKey(daysAgoYmd(1)), REGISTRY_TEXT);
+  seed(REG_KEY, REGISTRY_TEXT_ALT2);
+  let res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(res.body.sweep.registrySnapshot.priorCodes, 2);
+  assert.equal(res.body.sweep.registrySnapshot.codes, 2);
+  assert.equal(res.body.sweep.registrySnapshot.codeDrop, undefined);
+  assert.deepEqual(res.body.sweep.failures, [], 'an equal count is not an anomaly');
+  // Increased: the registry grew.
+  reset([]);
+  seedFreshWorld({});
+  seed(datedKey(daysAgoYmd(1)), REGISTRY_TEXT_1CODE);
+  seed(REG_KEY, REGISTRY_TEXT);
+  res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(res.body.sweep.registrySnapshot.priorCodes, 1);
+  assert.equal(res.body.sweep.registrySnapshot.codeDrop, undefined);
+  assert.deepEqual(res.body.sweep.failures, [], 'growth is not an anomaly');
+});
+
+test('(j) RESTORE PROOF: sweep, lose the registry, restore from the newest dated generation, codes resolve', async () => {
+  reset([]);
+  seedFreshWorld({});
+  // An older generation with FEWER codes: the restore must take the
+  // NEWEST generation, not just any generation.
+  seed(datedKey(daysAgoYmd(1)), REGISTRY_TEXT_1CODE);
+  seed(REG_KEY, REGISTRY_TEXT);
+  const res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(rawBody(DATED_KEY), REGISTRY_TEXT, 'today\'s generation captured the registry');
+  // The registry blob is lost (the accident the guard + snapshot exist for).
+  globalThis.__blobState.blobs.delete(REG_KEY);
+  const lost = await readRegistryState();
+  assert.equal(lost.found, false, 'the guarded read confirms the registry is gone');
+  // RESTORE, by the documented operator steps: find the dated
+  // generations under the salted segment, take the NEWEST by date,
+  // and copy its content back to the registry key, byte for byte.
+  const generations = datedKeysPresent();
+  assert.ok(generations.length >= 2, 'two generations to choose from');
+  const newest = generations[generations.length - 1];
+  assert.equal(newest, DATED_KEY, 'the newest generation is today\'s');
+  seed(REG_KEY, rawBody(newest));
+  // The codes resolve again through the guarded read, with the
+  // original entries intact.
+  const restored = await readRegistryState();
+  assert.equal(restored.found, true, 'the registry is FOUND again after the restore');
+  assert.deepEqual(restored.data, JSON.parse(REGISTRY_TEXT));
+  assert.equal(restored.data.SNAP01.tripId, 'snap-trip-1');
+  assert.equal(restored.data['SNAP01-G'].leaderCode, 'SNAP01');
 });

@@ -167,7 +167,8 @@ test('lib: no salt configured -> write-key construction throws (fail closed)', a
   delete process.env.BLOB_PATH_SALT;
   const lib = await import('../api/lib/salt-paths.js?case=none-write');
   assert.throws(() => lib.registryWriteKey(), /BLOB_PATH_SALT/);
-  assert.throws(() => lib.registrySnapshotWriteKey(), /BLOB_PATH_SALT/);
+  assert.throws(() => lib.registrySnapshotWriteKeyForDate('2026-12-10'), /BLOB_PATH_SALT/);
+  assert.throws(() => lib.registrySnapshotFamilyPrefix(), /BLOB_PATH_SALT/);
   assert.throws(() => lib.tripWriteKey('abc'), /BLOB_PATH_SALT/);
   assert.throws(() => lib.draftWritePrefix(), /BLOB_PATH_SALT/);
   assert.throws(() => lib.draftWriteKey('CODE1'), /BLOB_PATH_SALT/);
@@ -180,10 +181,15 @@ test('lib: current salt set -> read keys are [salted] only, write salted', async
   const lib = await import('../api/lib/salt-paths.js?case=cur');
   assert.deepEqual(lib.registryReadKeys(), [curKey('trip_registry.json')]);
   assert.equal(lib.registryWriteKey(), curKey('trip_registry.json'));
-  // The registry snapshot is a sibling of the registry itself: same
-  // salted segment, its own name (registry recovery snapshot, msg 243).
+  // The registry snapshots are siblings of the registry itself: same
+  // salted segment, dated names (registry recovery snapshot, msg 243;
+  // dated generations, msg 245). The undated read key survives only so
+  // the sweep can locate the legacy #188 key for removal.
   assert.deepEqual(lib.registrySnapshotReadKeys(), [curKey('trip_registry.snapshot.json')]);
-  assert.equal(lib.registrySnapshotWriteKey(), curKey('trip_registry.snapshot.json'));
+  assert.deepEqual(lib.registrySnapshotReadKeysForDate('2026-12-10'), [curKey('trip_registry.snapshot.2026-12-10.json')]);
+  assert.equal(lib.registrySnapshotWriteKeyForDate('2026-12-10'), curKey('trip_registry.snapshot.2026-12-10.json'));
+  assert.equal(lib.registrySnapshotFamilyPrefix(), curKey('trip_registry.snapshot.'));
+  assert.throws(() => lib.registrySnapshotWriteKeyForDate('10-12-2026'), /YYYY-MM-DD/);
   assert.deepEqual(lib.tripReadKeys('abc'), [curKey('trip_abc.json')]);
   assert.equal(lib.tripWriteKey('abc'), curKey('trip_abc.json'));
   assert.deepEqual(lib.draftReadPrefixes(), [curKey('onboarding-drafts') + '/']);

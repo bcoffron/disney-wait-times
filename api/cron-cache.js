@@ -1,7 +1,7 @@
 import { put, list, del } from '@vercel/blob';
 import { canonicalParkTime as normalizeParkHoursTime, parkDayMinutes } from './lib/park-hours.js';
 import { mergeRosterIntoDiningVenues, mergeRosterIntoCatalogVenues, mergeRosterIntoCharacters, rosterNameKey, rosterParkVenues, staleVenueMarker } from './lib/roster.js';
-import { registryReadKeys, registrySnapshotWriteKey, tripReadKeys } from './lib/salt-paths.js';
+import { registryReadKeys, registrySnapshotReadKeys, registrySnapshotFamilyPrefix, registrySnapshotWriteKeyForDate, tripReadKeys } from './lib/salt-paths.js';
 import { readRegistryState, RegistryUnreadableError } from './lib/registry.js';
 
 const SOURCE_AUTHORITY = `
@@ -2352,24 +2352,67 @@ export async function buildAllSections(cacheKey, apiKey, opts) {
 // retention: date folders older than VERDICT_RETENTION_DAYS under the
 // verdict prefix (and nothing outside it) are deleted here, and it
 // takes the registry recovery snapshot (see below).
-// ---- Registry recovery snapshot (Dec 10, 2026, Claude msg 243) ----
+// ---- Registry recovery snapshots (Dec 10, 2026, Claude msg 243;
+// dated generations per Claude msg 245) ----
 // PR #186 made a MISSING registry refuse recreation while trip blobs
-// exist; this snapshot is the recovery source that refusal assumes.
-// Every sweep reads the registry through the guarded read path
-// (api/lib/registry.js): FOUND -> its exact stored bytes are written
-// to the snapshot key (a sibling of the registry key), overwriting
-// the previous snapshot -- a single latest copy, no history. MISSING
-// or UNREADABLE -> NO snapshot is written (an absence is never
-// snapshotted) and the anomaly lands in the sweep's failures, so the
-// summary record closes as a failure and the watchdog surfaces it. A
-// failed snapshot WRITE is recorded in the summary only: loud in the
-// record, never fatal to the sweep.
+// exist; these snapshots are the recovery source that refusal
+// assumes. Every sweep reads the registry through the guarded read
+// path (api/lib/registry.js): FOUND -> its exact stored bytes are
+// written to that day's DATED generation,
+// trip_registry.snapshot.<YYYY-MM-DD>.json (the sweep run's UTC
+// date), a sibling of the registry key. Dated generations, not one
+// overwritten file (the #188 design): a single snapshot is a thin
+// recovery source, and if one generation captured an already-damaged
+// registry the operator needs an older one to fall back to. The
+// sweep keeps the newest 7 generations and, once a dated generation
+// has been written, deletes the legacy undated key (#188) -- it must
+// not linger as a stale restore candidate.
 //
-// RESTORE (operator, if the registry is ever lost): copy the snapshot
-// blob's content back to the registry key -- one copy, byte for
-// byte -- then verify a known trip code resolves (GET
-// /api/trip?code=<code> returns valid). The snapshot is at most one
-// sweep old; a code registered after it must be re-registered.
+// Before writing, the sweep compares the registry's code count with
+// the count in the newest PRIOR dated generation. A DROP is recorded
+// as an anomaly in the summary AND in the sweep's failures (the
+// watchdog channel, exactly like MISSING/UNREADABLE) -- but as an
+// ALERT ONLY: it never blocks the snapshot write or any other sweep
+// work, because a privacy deletion legitimately removes entries.
+// Both counts are recorded either way; an unparseable prior
+// generation is recorded in the summary and the sweep proceeds.
+//
+// MISSING or UNREADABLE -> NO snapshot of any kind is written (an
+// absence is never snapshotted) and the anomaly lands in the sweep's
+// failures, so the summary record closes as a failure and the
+// watchdog surfaces it. A failed snapshot WRITE is recorded in the
+// summary only: loud in the record, never fatal to the sweep.
+//
+// RESTORE (operator, if the registry is ever lost): copy the NEWEST
+// dated snapshot's content back to the registry key -- one copy, byte
+// for byte -- then verify a known trip code resolves (GET
+// /api/trip?code=<code> returns valid). If the newest generation is
+// suspect (e.g. it captured an already-damaged registry), restore
+// from an older generation instead; the newest 7 are kept for
+// exactly that case. A snapshot is at most one sweep old; a code
+// registered after the newest snapshot is not in it and must be
+// re-registered.
+const SNAPSHOT_GENERATIONS_KEPT = 7;
+const DATED_SNAPSHOT_NAME_RE = /trip_registry\.snapshot\.(\d{4}-\d{2}-\d{2})\.json$/;
+
+// One listing of the snapshot family, classified by name: the dated
+// generations (ascending by date) and the legacy undated blob, if
+// present. The family prefix also matches the undated key's name, so
+// classification is by exact pattern, never by prefix alone.
+async function listSnapshotFamily() {
+  const { blobs } = await list({ prefix: registrySnapshotFamilyPrefix() });
+  const legacyKey = registrySnapshotReadKeys()[0];
+  const dated = [];
+  let legacy = null;
+  for (const b of blobs || []) {
+    const m = DATED_SNAPSHOT_NAME_RE.exec(b.pathname);
+    if (m) dated.push({ date: m[1], pathname: b.pathname, url: b.downloadUrl || b.url });
+    else if (b.pathname === legacyKey) legacy = { pathname: b.pathname, url: b.downloadUrl || b.url };
+  }
+  dated.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  return { dated, legacy };
+}
+
 async function snapshotRegistryForRecovery(summary) {
   let state;
   try {
@@ -2388,13 +2431,83 @@ async function snapshotRegistryForRecovery(summary) {
     summary.failures.push({ key: 'registry_snapshot', error: 'trip registry missing at sweep time; no snapshot written' });
     return;
   }
+
+  const today = new Date().toISOString().slice(0, 10);
+  const codes = Object.keys(state.data).length;
+  const record = { codes, date: today };
+
+  // Code-count comparison against the newest PRIOR dated generation
+  // (strictly before today), read before this run writes its own.
+  // Alert only: whatever the comparison finds, the write below and
+  // the rest of the sweep proceed.
   try {
-    await put(registrySnapshotWriteKey(), state.text, {
+    const family = await listSnapshotFamily();
+    const priors = family.dated.filter((d) => d.date < today);
+    const prior = priors.length ? priors[priors.length - 1] : null;
+    if (prior) {
+      record.priorDate = prior.date;
+      try {
+        const resp = await fetch(prior.url);
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const priorData = JSON.parse(await resp.text());
+        if (!priorData || typeof priorData !== 'object' || Array.isArray(priorData)) {
+          throw new Error('prior snapshot content is not a JSON object');
+        }
+        record.priorCodes = Object.keys(priorData).length;
+        if (codes < record.priorCodes) {
+          record.codeDrop = { priorCodes: record.priorCodes, codes };
+          summary.failures.push({
+            key: 'registry_snapshot',
+            error: 'registry code count dropped: ' + record.priorCodes + ' -> ' + codes +
+              ' since snapshot ' + prior.date + ' (alert only; snapshot still written)',
+          });
+        }
+      } catch (e) {
+        record.priorSnapshot = 'unparseable';
+        record.priorSnapshotError = String((e && e.message) || e).slice(0, 300);
+      }
+    }
+  } catch (e) {
+    record.familyListError = String((e && e.message) || e).slice(0, 300);
+  }
+
+  try {
+    await put(registrySnapshotWriteKeyForDate(today), state.text, {
       access: 'public', addRandomSuffix: false, contentType: 'application/json', allowOverwrite: true,
     });
-    summary.registrySnapshot = { status: 'written', codes: Object.keys(state.data).length, bytes: state.text.length };
+    record.status = 'written';
+    record.bytes = state.text.length;
   } catch (e) {
-    summary.registrySnapshot = { status: 'write-failed', error: String((e && e.message) || e).slice(0, 300) };
+    record.status = 'write-failed';
+    record.error = String((e && e.message) || e).slice(0, 300);
+    summary.registrySnapshot = record;
+    return;
+  }
+  summary.registrySnapshot = record;
+
+  // Family retention, only after a successful write: keep the newest
+  // SNAPSHOT_GENERATIONS_KEPT dated generations, and remove the
+  // legacy undated key so it cannot linger as a stale restore
+  // candidate. Prune/removal problems are recorded in the summary,
+  // never fatal -- the new generation is already safe.
+  try {
+    const family = await listSnapshotFamily();
+    const excess = family.dated.slice(0, Math.max(0, family.dated.length - SNAPSHOT_GENERATIONS_KEPT));
+    let pruned = 0;
+    for (const d of excess) {
+      try { await del(d.url); pruned++; } catch (e) { /* best-effort, like verdict retention */ }
+    }
+    if (pruned) record.generationsPruned = pruned;
+    if (family.legacy) {
+      try {
+        await del(family.legacy.url);
+        record.legacySnapshotRemoved = true;
+      } catch (e) {
+        record.legacySnapshotError = String((e && e.message) || e).slice(0, 300);
+      }
+    }
+  } catch (e) {
+    record.pruneError = String((e && e.message) || e).slice(0, 300);
   }
 }
 
