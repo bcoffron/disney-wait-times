@@ -117,6 +117,8 @@ jobs:
         run: node --test test/cache-carry-forward.test.mjs
       - name: Salt rotation suite
         run: node --test test/salt-rotation.test.mjs
+      - name: Registry guard suite (msg 237)
+        run: node --test test/registry-guard.test.mjs
       - name: Trip save day-field preservation suite
         run: node --test test/trip-save-preserve.test.mjs
       - name: Client pushSchedule carry-forward suite
