@@ -83,16 +83,14 @@ register('data:text/javascript;base64,' + Buffer.from(hooksSrc).toString('base64
 });
 
 // ------------------------------------------------------------ environment
-// Rotation-era configuration: incoming salt (write tier) + current salt.
-const SALT_A = 'salt-a-test';
+// Post-rotation configuration: one current salt. The salted tier is
+// the write tier and reads first; the bare path is the older tier.
 const SALT_B = 'salt-b-test';
-process.env.BLOB_PATH_SALT = SALT_A;
-process.env.BLOB_PATH_SALT_NEXT = SALT_B;
+process.env.BLOB_PATH_SALT = SALT_B;
 process.env.ADMIN_KEY = 'test-admin-key';
 
 const regKeyB = 'twize/' + SALT_B + '/trip_registry.json'; // write tier, read first
-const regKeyA = 'twize/' + SALT_A + '/trip_registry.json'; // older tier
-const regKeyBare = 'twize/trip_registry.json';
+const regKeyBare = 'twize/trip_registry.json'; // older (pre-salt) tier
 
 function freshTable() {
   globalThis.__guardBlobTable = new Map();
@@ -169,7 +167,7 @@ test.before(async () => {
 test('a MISSING tier falls through to the next tier registry', async () => {
   freshTable();
   // Registry exists ONLY at the older tier; the write tier is empty.
-  seed(regKeyA, { KEEPA: { ...adminEntry('t-keep'), guestCode: 'KEEPA-G' }, 'KEEPA-G': guestEntry('t-keep', 'KEEPA') });
+  seed(regKeyBare, { KEEPA: { ...adminEntry('t-keep'), guestCode: 'KEEPA-G' }, 'KEEPA-G': guestEntry('t-keep', 'KEEPA') });
   const res = mockRes();
   await handler(getReq('KEEPA'), res);
   assert.equal(res.statusCode, 200);
@@ -189,9 +187,9 @@ test('no registry anywhere reads as empty (code not found, not an error)', async
 test('an UNREADABLE tier does not fall through, and init_registry writes nothing', async () => {
   freshTable();
   seed(regKeyB, { GOOD1: { ...adminEntry('t-good'), guestCode: 'GOOD1-G' }, 'GOOD1-G': guestEntry('t-good', 'GOOD1') });
-  seed(regKeyA, { OLDONLY: { ...adminEntry('t-old'), guestCode: 'OLDONLY-G' }, 'OLDONLY-G': guestEntry('t-old', 'OLDONLY') });
+  seed(regKeyBare, { OLDONLY: { ...adminEntry('t-old'), guestCode: 'OLDONLY-G' }, 'OLDONLY-G': guestEntry('t-old', 'OLDONLY') });
   const beforeB = stored(regKeyB);
-  const beforeA = stored(regKeyA);
+  const beforeA = stored(regKeyBare);
   globalThis.__guardFetchFaults.set(regKeyB, 'http500');
 
   // The code that IS in the unreadable tier: the request fails outright
@@ -208,8 +206,7 @@ test('an UNREADABLE tier does not fall through, and init_registry writes nothing
   assert.match(res.payload.error, /registry/i);
   assert.equal(globalThis.__guardRegistryPutAttempts, 0);
   assert.equal(stored(regKeyB), beforeB);
-  assert.equal(stored(regKeyA), beforeA);
-  assert.equal(stored(regKeyBare), null);
+  assert.equal(stored(regKeyBare), beforeA);
 });
 
 test('an UNREADABLE tier (corrupt JSON) fails the same way', async () => {
@@ -225,7 +222,7 @@ test('an UNREADABLE tier (corrupt JSON) fails the same way', async () => {
 
 test('a list() failure on a tier is UNREADABLE, not MISSING', async () => {
   freshTable();
-  seed(regKeyA, { KEEPA: { ...adminEntry('t-keep'), guestCode: 'KEEPA-G' }, 'KEEPA-G': guestEntry('t-keep', 'KEEPA') });
+  seed(regKeyBare, { KEEPA: { ...adminEntry('t-keep'), guestCode: 'KEEPA-G' }, 'KEEPA-G': guestEntry('t-keep', 'KEEPA') });
   globalThis.__guardListFaultPrefix = regKeyB;
   await assert.rejects(() => handler(getReq('KEEPA'), mockRes()), /[Rr]egistry/);
 });
@@ -281,7 +278,7 @@ test('first creation is create-only and pairs the code from birth', async () => 
 
 test('a merge found at an older tier creates the registry at the write tier', async () => {
   freshTable();
-  seed(regKeyA, { KEEPA: { ...adminEntry('t-keep'), guestCode: 'KEEPA-G' }, 'KEEPA-G': guestEntry('t-keep', 'KEEPA') });
+  seed(regKeyBare, { KEEPA: { ...adminEntry('t-keep'), guestCode: 'KEEPA-G' }, 'KEEPA-G': guestEntry('t-keep', 'KEEPA') });
   const res = mockRes();
   await handler(putReq({ action: 'init_registry', entries: { NEWCODE: adminEntry('t-new') } }), res);
   assert.equal(res.statusCode, 200);

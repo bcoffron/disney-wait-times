@@ -24,9 +24,9 @@ import { readEpisodesForPoll, readBookingDone, bookingEpisodesForGuest, guestCoo
 // Secret path-prefix hardening: the registry and per-trip blobs live
 // behind an unguessable path segment so their fixed public URLs are no
 // longer guessable. All salted key construction lives in
-// api/lib/salt-paths.js (one home): reads try the incoming salt, then
-// the current salt, then the bare path; writes go to the write salt
-// only. Never log a salted key or full pathname.
+// api/lib/salt-paths.js (one home): reads try the salted path, then
+// the bare path; writes go to the salted path only. Never log a
+// salted key or full pathname.
 import { registryReadKeys, registryWriteKey, tripReadKeys, tripWriteKey, draftReadPrefixes, draftWriteKey } from './lib/salt-paths.js';
 
 // --- Registry guard (Claude msg 237 section 2) ------------------------------

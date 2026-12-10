@@ -60,7 +60,7 @@ export const BOOKING_WINDOW_DAYS = 60;
 // Secret path-prefix hardening -- identical to cron-push-monitor: the
 // registry and per-trip blobs live behind an unguessable path segment,
 // and read keys come from the one shared home (api/lib/salt-paths.js):
-// incoming salt, current salt, then the bare key. Subs, devices and
+// the salted key first, then the bare key. Subs, devices and
 // state keys are NOT salted. Never log a salted key.
 import { registryReadKeys, tripReadKeys } from './lib/salt-paths.js';
 const bookingStateKey = (tripCode) => 'twize/booking-alert-state/' + tripCode + '.json';

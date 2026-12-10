@@ -326,9 +326,6 @@
     },
     "api/blog-batch-save.js": {
       "maxDuration": 60
-    },
-    "api/salt-migrate.js": {
-      "maxDuration": 60
     }
   },
   "crons": [

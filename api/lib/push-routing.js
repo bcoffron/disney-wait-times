@@ -36,8 +36,8 @@ import { readBlobJson } from './blob.js';
 // Registry path-prefix hardening -- identical discipline to
 // cron-push-monitor / cron-booking-alerts / plan-changed: the registry
 // lives behind an unguessable path segment, and the read keys come from
-// the one shared home (api/lib/salt-paths.js): incoming salt, current
-// salt, then the bare key. Never log a salted key.
+// the one shared home (api/lib/salt-paths.js): the salted key
+// first, then the bare key. Never log a salted key.
 import { registryReadKeys } from './salt-paths.js';
 const registryKeys = registryReadKeys;
 
