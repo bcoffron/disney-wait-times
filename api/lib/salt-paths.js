@@ -7,39 +7,28 @@
 // subscriptions/devices/state, blog content) is deliberately NOT behind
 // the segment and is out of this module's scope.
 //
-// Two environment variables carry the secret during a rotation:
-//   BLOB_PATH_SALT       the current (pre-rotation) value
-//   BLOB_PATH_SALT_NEXT  the incoming value, set ahead of the flip
+// One environment variable carries the secret:
+//   BLOB_PATH_SALT       the current value
 //
-// Read order is always NEXT, then current, then the bare (pre-salt)
-// path: a reader can therefore find data written under any generation
-// of the secret, newest first. Writes go ONLY to the write salt --
-// NEXT when it is set, otherwise the current value -- so the moment
-// NEXT exists in the environment, every writer has switched to the new
-// paths while readers still see the old ones (the writers-first
-// ordering a safe rotation requires: a copy pass can then move old
-// objects to the new paths without ever overwriting a fresher write,
-// because anything at a new path arrived there after the flip).
+// Read order is the salted path first, then the bare (pre-salt) path:
+// a reader can therefore still find any data written before the salt
+// existed. Writes go ONLY to the salted path.
 //
-// When neither variable is set, every key is the bare path (the
+// When the variable is unset, every key is the bare path (the
 // pre-hardening layout; local/test behavior, no lockout).
 //
-// Neither value is ever logged, returned, or written anywhere by this
+// The value is never logged, returned, or written anywhere by this
 // module; callers must uphold the same rule for the keys built here.
 const SALT = (process.env.BLOB_PATH_SALT || '').trim();
-const SALT_NEXT = (process.env.BLOB_PATH_SALT_NEXT || '').trim();
 
-// The salt all writes must use right now.
-export const WRITE_SALT = SALT_NEXT || SALT;
+// The salt all writes use.
+export const WRITE_SALT = SALT;
 
-// Ordered path segments for reads: the incoming salt first, then the
-// current salt, then '' (the bare path). Duplicates and empty salts
-// collapse; the bare segment is always last.
+// Ordered path segments for reads: the current salt, then '' (the
+// bare path). The bare segment is always last.
 export function readSegments() {
   const segs = [];
-  for (const s of [SALT_NEXT, SALT]) {
-    if (s && !segs.includes(s)) segs.push(s);
-  }
+  if (SALT) segs.push(SALT);
   segs.push('');
   return segs;
 }
@@ -88,10 +77,10 @@ export function notesWriteKey() {
 }
 
 // The salt segment a pathname sits under, or null when the pathname is
-// not inside any salted namespace this module knows. Used by the
-// rotation tooling to classify store objects without ever printing a
-// segment: callers compare the returned segment against the ones they
-// derived from the environment and report only names and counts.
+// not inside any salted namespace this module knows. Used by store
+// tooling to classify store objects without ever printing a segment:
+// callers compare the returned segment against the ones they derived
+// from the environment and report only names and counts.
 export function saltedName(pathname) {
   if (typeof pathname !== 'string' || !pathname.startsWith('twize/')) return null;
   const rest = pathname.slice('twize/'.length);

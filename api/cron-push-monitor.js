@@ -32,7 +32,7 @@ import { dayClockMin } from './lib/park-hours.js';
 
 // Secret path-prefix hardening: the registry and per-trip blobs live
 // behind an unguessable path segment. Read keys come from the one
-// shared home (api/lib/salt-paths.js): incoming salt, current salt,
+// shared home (api/lib/salt-paths.js): the salted key first,
 // then the bare key. Subs and wait-state keys are NOT salted. Never
 // log a salted key or full pathname.
 import { registryReadKeys, tripReadKeys } from './lib/salt-paths.js';
