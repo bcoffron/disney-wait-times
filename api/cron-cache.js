@@ -1,4 +1,5 @@
 import { put, list, del } from '@vercel/blob';
+import * as blobSdk from '@vercel/blob';
 import { canonicalParkTime as normalizeParkHoursTime, parkDayMinutes } from './lib/park-hours.js';
 import { mergeRosterIntoDiningVenues, mergeRosterIntoCatalogVenues, mergeRosterIntoCharacters, rosterNameKey, rosterParkVenues, staleVenueMarker } from './lib/roster.js';
 import { registryReadKeys, registrySnapshotReadKeys, registrySnapshotFamilyPrefix, registrySnapshotWriteKeyForDate, tripReadKeys } from './lib/salt-paths.js';
@@ -2591,6 +2592,97 @@ async function runSweep(apiKey) {
   return summary;
 }
 
+// --- Forced-run allowance: conditional increment (Claude msg 245) ------
+// The allowance gate (in the handler below) counts a press by writing
+// the day's counter blob. As a plain read-modify-write, a burst of
+// simultaneous forced requests could all read the same count and be
+// admitted together -- the firewall allows 20 requests/minute per IP,
+// so the burst the allowance exists to bound could overshoot it before
+// any increment landed. The increment is therefore conditional, on
+// the registry write's pattern (api/trip.js updateRegistry): read the
+// counter together with its ETag (the list() results carry it), write
+// back with ifMatch on that ETag, re-read and re-check the allowance
+// on every attempt, bounded at 3 attempts. First creation of a day's
+// counter is create-only (allowOverwrite: false). A press whose
+// increment cannot land exactly within the bound fails closed: it is
+// refused with the allowance-exhausted shape rather than admitted
+// uncounted.
+function isPreconditionFailed(e) {
+  const C = blobSdk.BlobPreconditionFailedError;
+  if (C && e instanceof C) return true;
+  // The SDK's error classes set no distinguishing .name; the message is
+  // the fallback signal ("Precondition failed: ETag mismatch.").
+  return !!e && /precondition failed/i.test(e.message || '');
+}
+
+const FORCED_COUNTER_ATTEMPTS = 3;
+
+// consumeForcedAllowance(today, allowance): count one forced press
+// against the day's allowance. Resolves one of:
+//   { admitted: true,  count }                 -- the press is counted
+//   { admitted: false, count }                 -- the day is at the
+//      allowance (count is what the deciding attempt actually read)
+//   { admitted: false, count, conflict: true } -- every attempt lost
+//      the write race; count is the last count an attempt read. The
+//      caller refuses with the exhausted shape: a press that cannot
+//      be counted exactly is not admitted.
+// Non-contention failures (list/fetch/store errors) throw, as before:
+// the caller's catch keeps the pre-existing log-and-proceed behavior
+// for infrastructure errors. Contention is the only new failure mode,
+// and it never throws.
+async function consumeForcedAllowance(today, allowance) {
+  const forcedKey = 'twize/forced_run_count_' + today + '.json';
+  const forcedPrefix = 'twize/forced_run_count_' + today;
+  let lastSeenCount = null;
+  for (let attempt = 0; attempt < FORCED_COUNTER_ATTEMPTS; attempt++) {
+    if (attempt > 0) {
+      // Jittered backoff between attempts: simultaneous presses that
+      // retry in lockstep burn the attempt bound colliding with each
+      // other round after round, while the count itself is still low.
+      // A short random pause desynchronizes the herd so the bound is
+      // spent on genuine contention, not on synchronized retries.
+      await new Promise((resolve) => setTimeout(resolve, 10 + Math.floor(Math.random() * 50)));
+    }
+    const { blobs } = await list({ prefix: forcedPrefix });
+    const blob = blobs && blobs.length ? blobs[0] : null;
+    let count = 0;
+    if (blob) {
+      const data = await (await fetch(blob.downloadUrl || blob.url)).json();
+      count = data.count || 0;
+    }
+    lastSeenCount = count;
+    if (count >= allowance) return { admitted: false, count };
+    const opts = {
+      access: 'public', addRandomSuffix: false, contentType: 'application/json'
+    };
+    if (blob) {
+      // Overwrite only the version this attempt counted from.
+      opts.allowOverwrite = true;
+      if (blob.etag) opts.ifMatch = blob.etag;
+    } else {
+      // No counter yet today: create-only, so a concurrent first
+      // press is never silently overwritten either.
+      opts.allowOverwrite = false;
+    }
+    try {
+      await put(forcedKey, JSON.stringify({ count: count + 1, lastRun: new Date().toISOString() }), opts);
+      return { admitted: true, count: count + 1 };
+    } catch (e) {
+      if (isPreconditionFailed(e)) continue; // another press landed: re-read, re-check
+      if (!blob) {
+        // A create-only write failed: if the counter has since
+        // appeared, that explains it -- loop and re-check on the
+        // fresh state instead of failing the press (updateRegistry's
+        // create-only probe, same reasoning).
+        const probe = await list({ prefix: forcedPrefix }).catch(() => null);
+        if (probe && probe.blobs && probe.blobs.length) continue;
+      }
+      throw e;
+    }
+  }
+  return { admitted: false, count: lastSeenCount, conflict: true };
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin','*');
   res.setHeader('Access-Control-Allow-Methods','GET, OPTIONS');
@@ -2677,30 +2769,34 @@ export default async function handler(req, res) {
       console.warn('[cron-cache] Could not check run cap:', capErr.message);
     }
   } else {
+    // The increment is conditional (consumeForcedAllowance above): a
+    // burst of simultaneous presses serializes on the counter's ETag
+    // instead of all reading the same count and passing together.
+    const today = new Date().toISOString().split('T')[0];
+    let gate = null;
     try {
-      const today = new Date().toISOString().split('T')[0];
-      const forcedKey = 'twize/forced_run_count_' + today + '.json';
-      const { blobs: forcedBlobs } = await list({ prefix: 'twize/forced_run_count_' + today });
-      let forcedCount = 0;
-      if (forcedBlobs && forcedBlobs.length) {
-        const forcedData = await (await fetch(forcedBlobs[0].downloadUrl || forcedBlobs[0].url)).json();
-        forcedCount = forcedData.count || 0;
-      }
-      if (forcedCount >= FORCED_RUN_ALLOWANCE) {
-        console.warn('[cron-cache] Forced run refused -- daily manual-rebuild allowance exhausted (' + forcedCount + '/' + FORCED_RUN_ALLOWANCE + ').');
-        if (activeRun) activeRun.runCount = forcedCount;
-        await recordGateVerdict('forced-allowance', 'allowance-exhausted', { count: forcedCount, allowance: FORCED_RUN_ALLOWANCE });
-        await endRun('allowance-exhausted', { runCount: forcedCount });
-        return res.status(429).json({ error: 'Manual rebuild allowance reached. Max ' + FORCED_RUN_ALLOWANCE + ' forced runs per day; scheduled runs are unaffected.' });
-      }
-      await put(forcedKey, JSON.stringify({ count: forcedCount + 1, lastRun: new Date().toISOString() }), {
-        access: 'public', addRandomSuffix: false, contentType: 'application/json', allowOverwrite: true
-      });
-      if (activeRun) activeRun.runCount = forcedCount + 1;
-      await recordGateVerdict('forced-allowance', 'allowance-admitted', { count: forcedCount + 1, allowance: FORCED_RUN_ALLOWANCE });
-      console.log('[cron-cache] Forced run (force=1) -- manual-rebuild allowance ' + (forcedCount + 1) + '/' + FORCED_RUN_ALLOWANCE);
+      gate = await consumeForcedAllowance(today, FORCED_RUN_ALLOWANCE);
     } catch(forcedErr) {
+      // Non-contention failures keep the pre-existing behavior: log
+      // and let the run proceed. (Contention never reaches here --
+      // consumeForcedAllowance resolves it as a refusal.)
       console.warn('[cron-cache] Could not check forced-run allowance:', forcedErr.message);
+    }
+    if (gate && !gate.admitted) {
+      if (gate.conflict) {
+        console.warn('[cron-cache] Forced run refused -- the allowance press could not be counted exactly (persistent write contention on the counter).');
+      } else {
+        console.warn('[cron-cache] Forced run refused -- daily manual-rebuild allowance exhausted (' + gate.count + '/' + FORCED_RUN_ALLOWANCE + ').');
+      }
+      if (activeRun) activeRun.runCount = gate.count;
+      await recordGateVerdict('forced-allowance', 'allowance-exhausted', { count: gate.count, allowance: FORCED_RUN_ALLOWANCE });
+      await endRun('allowance-exhausted', { runCount: gate.count });
+      return res.status(429).json({ error: 'Manual rebuild allowance reached. Max ' + FORCED_RUN_ALLOWANCE + ' forced runs per day; scheduled runs are unaffected.' });
+    }
+    if (gate && gate.admitted) {
+      if (activeRun) activeRun.runCount = gate.count;
+      await recordGateVerdict('forced-allowance', 'allowance-admitted', { count: gate.count, allowance: FORCED_RUN_ALLOWANCE });
+      console.log('[cron-cache] Forced run (force=1) -- manual-rebuild allowance ' + gate.count + '/' + FORCED_RUN_ALLOWANCE);
     }
   }
 
