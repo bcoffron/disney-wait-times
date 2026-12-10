@@ -2528,6 +2528,15 @@ export default async function handler(req, res) {
   if(!apiKey) { await endRun('error', { error: 'No ANTHROPIC_API_KEY' }); return res.status(500).json({error:'No ANTHROPIC_API_KEY'}); }
 
   const DAILY_RUN_CAP = 7;
+  // Forced runs (force=1, the manual-rebuild path) skip the scheduled cap
+  // but draw from their own daily allowance (Claude msg 243 ruling;
+  // allowance of 10 picked by Beau, Dec 10, 2026). Since PR #187 a forced
+  // run can no longer destroy data, so its only remaining risk is cost;
+  // the allowance is the cost bound that keeps an incident press usable
+  // (it never competes with scheduled runs) without leaving forced runs
+  // uncapped. A press consumes one unit at the gate, admitted or later
+  // guard-rejected alike -- same semantics as the scheduled cap.
+  const FORCED_RUN_ALLOWANCE = 10;
   const isForcedRun = force;
   if (!isForcedRun) {
     try {
@@ -2540,11 +2549,11 @@ export default async function handler(req, res) {
         runCount = capData.count || 0;
       }
       if (runCount >= DAILY_RUN_CAP) {
-        console.warn('[cron-cache] Daily run cap reached (' + runCount + ' runs today) -- aborting. Use force=1 for a manual rebuild.');
+        console.warn('[cron-cache] Daily run cap reached (' + runCount + ' runs today) -- aborting.');
         if (activeRun) activeRun.runCount = runCount;
         await recordGateVerdict('run-cap', 'cap-abort', { count: runCount, cap: DAILY_RUN_CAP });
         await endRun('cap-abort', { runCount });
-        return res.status(429).json({ error: 'Daily run cap reached. Max ' + DAILY_RUN_CAP + ' cron runs per day. Use force=1 to override for a manual rebuild.' });
+        return res.status(429).json({ error: 'Daily run cap reached. Max ' + DAILY_RUN_CAP + ' cron runs per day. Manual rebuilds have a separate daily allowance.' });
       }
       await put(capKey, JSON.stringify({ count: runCount + 1, lastRun: new Date().toISOString() }), {
         access: 'public', addRandomSuffix: false, contentType: 'application/json', allowOverwrite: true
@@ -2555,7 +2564,31 @@ export default async function handler(req, res) {
       console.warn('[cron-cache] Could not check run cap:', capErr.message);
     }
   } else {
-    console.log('[cron-cache] Forced run (force=1) -- bypassing daily cap');
+    try {
+      const today = new Date().toISOString().split('T')[0];
+      const forcedKey = 'twize/forced_run_count_' + today + '.json';
+      const { blobs: forcedBlobs } = await list({ prefix: 'twize/forced_run_count_' + today });
+      let forcedCount = 0;
+      if (forcedBlobs && forcedBlobs.length) {
+        const forcedData = await (await fetch(forcedBlobs[0].downloadUrl || forcedBlobs[0].url)).json();
+        forcedCount = forcedData.count || 0;
+      }
+      if (forcedCount >= FORCED_RUN_ALLOWANCE) {
+        console.warn('[cron-cache] Forced run refused -- daily manual-rebuild allowance exhausted (' + forcedCount + '/' + FORCED_RUN_ALLOWANCE + ').');
+        if (activeRun) activeRun.runCount = forcedCount;
+        await recordGateVerdict('forced-allowance', 'allowance-exhausted', { count: forcedCount, allowance: FORCED_RUN_ALLOWANCE });
+        await endRun('allowance-exhausted', { runCount: forcedCount });
+        return res.status(429).json({ error: 'Manual rebuild allowance reached. Max ' + FORCED_RUN_ALLOWANCE + ' forced runs per day; scheduled runs are unaffected.' });
+      }
+      await put(forcedKey, JSON.stringify({ count: forcedCount + 1, lastRun: new Date().toISOString() }), {
+        access: 'public', addRandomSuffix: false, contentType: 'application/json', allowOverwrite: true
+      });
+      if (activeRun) activeRun.runCount = forcedCount + 1;
+      await recordGateVerdict('forced-allowance', 'allowance-admitted', { count: forcedCount + 1, allowance: FORCED_RUN_ALLOWANCE });
+      console.log('[cron-cache] Forced run (force=1) -- manual-rebuild allowance ' + (forcedCount + 1) + '/' + FORCED_RUN_ALLOWANCE);
+    } catch(forcedErr) {
+      console.warn('[cron-cache] Could not check forced-run allowance:', forcedErr.message);
+    }
   }
 
   // WDW launch gate: no request path builds park_intel_wdw_* sections
