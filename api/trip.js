@@ -1,5 +1,11 @@
 // api/trip.js - Trip code registry handler
 import { put, list, del } from '@vercel/blob';
+// Namespace import for ONE symbol: BlobPreconditionFailedError, used
+// with instanceof by the registry guard below. A namespace import (not
+// a named one) so test stubs that redirect @vercel/blob without
+// exporting the error class degrade gracefully instead of failing to
+// link -- isPreconditionFailed then falls back to the message check.
+import * as blobSdk from '@vercel/blob';
 import { matchesKey } from './lib/blob.js';
 // validateSchedule is intentionally NOT imported here: saves must not rewrite schedules (see note in the POST handler).
 // scaffold.js IS imported, but only for the read-only trip-level surfacing
@@ -23,31 +29,138 @@ import { readEpisodesForPoll, readBookingDone, bookingEpisodesForGuest, guestCoo
 // only. Never log a salted key or full pathname.
 import { registryReadKeys, registryWriteKey, tripReadKeys, tripWriteKey, draftReadPrefixes, draftWriteKey } from './lib/salt-paths.js';
 
-async function readRegistry() {
-  try {
-    // First tier with any blob wins (rotation-safe read order).
-    for (const key of registryReadKeys()) {
-      const { blobs } = await list({ prefix: key });
-      if (blobs && blobs.length) {
-        const resp = await fetch(blobs[0].url);
-        if (!resp.ok) return {};
-        return await resp.json();
-      }
-    }
-    return {};
-  } catch (e) {
-    console.error('trip registry read error', e.message);
-    return {};
+// --- Registry guard (Claude msg 237 section 2) ------------------------------
+// The registry is a shared read-modify-write blob: it backs trip-code
+// validation, so a write computed from a failed or stale read can drop
+// live codes. (The pre-guard readRegistry returned {} on ANY failure,
+// and init_registry then wrote that empty object back over the real
+// registry.) The guard therefore has two halves:
+//
+// READS classify every tier: FOUND (blob fetched and parsed), MISSING
+// (no blob at that tier -- fall through to the next read tier), or
+// UNREADABLE (a blob exists but list/fetch/parse failed -- a hard
+// error). An UNREADABLE tier never falls through and never feeds a
+// write: basing a write on an older tier's registry would drop every
+// code added since, and treating it as empty is how registries get
+// clobbered. Callers see readRegistry() throw RegistryUnreadableError,
+// which fails the request before any write can happen.
+//
+// WRITES are conditional. updateRegistry(mutate) reads fresh state,
+// applies mutate to that state, and writes back guarded by the ETag of
+// the version the mutation was computed from (@vercel/blob put ifMatch;
+// the list() results carry each blob's etag). A precondition failure
+// means another writer landed first: re-read, re-apply, retry
+// (bounded), then fail loudly -- a mutation is never force-written over
+// a version it did not see. When the registry was found at an older
+// read tier, the write tier (always the earliest read tier) is known
+// empty, so the write is create-only (allowOverwrite: false) -- the
+// writers-first rotation case, where the first post-flip write creates
+// the registry at the new tier from the old tier's data.
+class RegistryUnreadableError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'RegistryUnreadableError';
   }
 }
 
-async function writeRegistry(data) {
-  await put(registryWriteKey(), JSON.stringify(data), {
-    access: 'public',
-    allowOverwrite: true,
-    addRandomSuffix: false,
-    contentType: 'application/json'
-  });
+function isPreconditionFailed(e) {
+  const C = blobSdk.BlobPreconditionFailedError;
+  if (C && e instanceof C) return true;
+  // The SDK's error classes set no distinguishing .name; the message is
+  // the fallback signal ("Precondition failed: ETag mismatch.").
+  return !!e && /precondition failed/i.test(e.message || '');
+}
+
+// Reads the registry tier by tier (rotation-safe read order). Resolves
+// { found, key, data, etag }: key is the read key that produced the hit
+// and etag is that blob's current ETag. Throws RegistryUnreadableError
+// when a tier has a blob that cannot be read.
+async function readRegistryState() {
+  for (const key of registryReadKeys()) {
+    let blobs;
+    try {
+      ({ blobs } = await list({ prefix: key }));
+    } catch (e) {
+      throw new RegistryUnreadableError('trip registry list failed: ' + e.message);
+    }
+    if (!blobs || !blobs.length) continue; // MISSING at this tier: fall through.
+    const blob = blobs[0];
+    let resp;
+    try {
+      resp = await fetch(blob.url);
+    } catch (e) {
+      throw new RegistryUnreadableError('trip registry fetch failed: ' + e.message);
+    }
+    if (!resp.ok) {
+      throw new RegistryUnreadableError('trip registry fetch failed (HTTP ' + resp.status + ')');
+    }
+    let data;
+    try {
+      data = await resp.json();
+    } catch (e) {
+      throw new RegistryUnreadableError('trip registry parse failed: ' + e.message);
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new RegistryUnreadableError('trip registry content is not a JSON object');
+    }
+    return { found: true, key, data, etag: blob.etag || null };
+  }
+  return { found: false, key: null, data: {}, etag: null };
+}
+
+async function readRegistry() {
+  return (await readRegistryState()).data;
+}
+
+const REGISTRY_WRITE_ATTEMPTS = 3;
+
+// updateRegistry(mutate): the ONLY path that writes the registry.
+// mutate(currentRegistry) returns the next registry (it may mutate and
+// return its argument; it runs again on fresh state after a lost race,
+// so it must be a pure function of the registry it is given). Resolves
+// { data, changed }; rejects on UNREADABLE (before any write) and when
+// the conditional write cannot land within the attempt bound.
+async function updateRegistry(mutate) {
+  let lastError = null;
+  for (let attempt = 0; attempt < REGISTRY_WRITE_ATTEMPTS; attempt++) {
+    const state = await readRegistryState(); // throws on UNREADABLE: no write
+    const next = mutate(JSON.parse(JSON.stringify(state.data)));
+    if (state.found && JSON.stringify(next) === JSON.stringify(state.data)) {
+      return { data: state.data, changed: false };
+    }
+    const opts = {
+      access: 'public',
+      addRandomSuffix: false,
+      contentType: 'application/json'
+    };
+    if (state.found && state.key === registryWriteKey()) {
+      // The version the mutation was computed from lives at the write
+      // key: overwrite only if it is still that version.
+      opts.allowOverwrite = true;
+      if (state.etag) opts.ifMatch = state.etag;
+    } else {
+      // No blob at the write key (genuine first creation, or the
+      // registry was found at an older read tier): create-only, so a
+      // concurrent first write is never silently overwritten either.
+      opts.allowOverwrite = false;
+    }
+    try {
+      await put(registryWriteKey(), JSON.stringify(next), opts);
+      return { data: next, changed: true };
+    } catch (e) {
+      lastError = e;
+      if (isPreconditionFailed(e)) continue; // another writer landed: re-read, re-apply
+      if (!state.found || state.key !== registryWriteKey()) {
+        // A create-only write failed: if a registry has since appeared
+        // at the write tier, that explains it -- loop and re-apply on
+        // top of the fresh state instead of failing the request.
+        const probe = await readRegistryState().catch(() => null);
+        if (probe && probe.found && probe.key === registryWriteKey()) continue;
+      }
+      throw e;
+    }
+  }
+  throw lastError || new Error('trip registry write failed: contention');
 }
 
 // --- Code-pair issuance (restoration step i, Oct 8, 2026) -------------------
@@ -71,7 +184,7 @@ function deriveGuestCode(leaderCode) {
 // registry object. Returns the guest code when the pair exists after the
 // call, null when this entry cannot be paired. Mutates the registry only
 // when something actually changed, and reports that via the return of
-// ensureGuestPair below -- callers persist with writeRegistry.
+// ensureGuestPair below -- callers persist via ensureGuestPair.
 function mintGuestPair(registry, leaderCode) {
   const entry = registry && registry[leaderCode];
   if (!entry || entry.role !== 'admin') return null;
@@ -111,13 +224,27 @@ function mintGuestPair(registry, leaderCode) {
 // by pairing, and the tripConfig.guestCode stamp below happens only inside
 // a leader save the leader themselves initiated).
 async function ensureGuestPair(registry, leaderCode) {
-  const before = JSON.stringify(registry);
-  const g = mintGuestPair(registry, leaderCode);
+  // Fast path on the caller's already-read registry: pair already
+  // minted (or not pairable) -- no write, exactly as before.
+  const probe = JSON.parse(JSON.stringify(registry));
+  const g = mintGuestPair(probe, leaderCode);
   if (!g) return null;
-  if (JSON.stringify(registry) !== before) {
-    try { await writeRegistry(registry); } catch (e) { console.warn('[trip] guest-pair registry write failed (pairing deferred):', e.message); }
+  if (JSON.stringify(probe) === JSON.stringify(registry)) return g;
+  try {
+    // Persist through the registry guard: the mint is re-applied to a
+    // fresh, conditionally-written state, never to the caller's
+    // possibly-stale copy.
+    const { data } = await updateRegistry((reg) => { mintGuestPair(reg, leaderCode); return reg; });
+    // Re-sync the caller's copy from the persisted state: the save path
+    // reads entry.guestCode off it for the tripConfig stamp below.
+    for (const k of Object.keys(registry)) if (!(k in data)) delete registry[k];
+    Object.assign(registry, data);
+    const entry = registry[leaderCode];
+    return (entry && entry.guestCode) || g;
+  } catch (e) {
+    console.warn('[trip] guest-pair registry write failed (pairing deferred):', e.message);
+    return g;
   }
-  return g;
 }
 
 function sanitizeJson(text) {
@@ -916,17 +1043,25 @@ export default async function handler(req, res) {
         // in the SAME write -- a trip is a pair of codes from birth, so a
         // guest can resolve read-only to the trip before onboarding even
         // starts. (Re-merging a leader entry re-syncs its guest entry.)
-        const registry = await readRegistry();
+        // The merge runs through the registry guard (updateRegistry):
+        // it is applied to a fresh read and written conditionally, so
+        // a failed read can no longer be merged into {} and written
+        // back over the real registry, and a concurrent registration
+        // can no longer be silently dropped. A guard rejection lands
+        // in the PUT catch below -- the request fails, nothing writes.
         const entries = body.entries || {};
-        Object.assign(registry, entries);
-        const pairs = {};
-        for (const c of Object.keys(entries)) {
-          if (registry[c] && registry[c].role === 'admin') {
-            const g = mintGuestPair(registry, c);
-            if (g) pairs[c] = g;
+        let pairs = {};
+        const { data: registry } = await updateRegistry((reg) => {
+          pairs = {};
+          Object.assign(reg, entries);
+          for (const c of Object.keys(entries)) {
+            if (reg[c] && reg[c].role === 'admin') {
+              const g = mintGuestPair(reg, c);
+              if (g) pairs[c] = g;
+            }
           }
-        }
-        await writeRegistry(registry);
+          return reg;
+        });
         return res.status(200).json({ ok: true, codes: Object.keys(registry), pairs });
       }
 
