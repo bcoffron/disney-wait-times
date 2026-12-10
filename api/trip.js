@@ -54,6 +54,17 @@ import { registryReadKeys, registryWriteKey, tripReadKeys, tripWriteKey, draftRe
 // a version it did not see. When no registry exists yet, the write is
 // create-only (allowOverwrite: false), so a concurrent first write is
 // never silently overwritten either.
+//
+// One refinement on MISSING (Dec 10, 2026, Claude msg 241): a missing
+// registry is the legitimate state of a brand-new store ONLY while no
+// trips exist. Once trip blobs exist, a missing registry means the
+// registry was deleted under a live store -- recreating it from one
+// caller's entries would silently strand every other trip (its code
+// stops resolving). updateRegistry therefore inventories the trips
+// namespace on the MISSING path only (a path that never runs once the
+// store exists, so the extra list costs nothing in production): any
+// trip blob present, or a failed inventory, refuses the write with
+// RegistryUnreadableError before anything is written.
 class RegistryUnreadableError extends Error {
   constructor(message) {
     super(message);
@@ -110,6 +121,32 @@ async function readRegistry() {
   return (await readRegistryState()).data;
 }
 
+// The salted trips namespace prefix: every per-trip blob lives beside
+// the registry at <segment>/trip_<tripId>.json. Derived from the
+// registry's own write key, so the segment comes from salt-paths.js
+// like every other salted path; the value is never logged.
+function saltedTripsPrefix() {
+  const regKey = registryWriteKey();
+  return regKey.slice(0, regKey.lastIndexOf('/') + 1) + 'trip_';
+}
+
+// assertRegistryMayBeCreated(): the MISSING-path anomaly guard. A
+// registry may be created fresh only over a store holding no trips;
+// if trip blobs exist -- or the inventory itself fails -- the missing
+// registry is an anomaly, not a first run, and this throws
+// RegistryUnreadableError so the request fails before any write.
+async function assertRegistryMayBeCreated() {
+  let blobs;
+  try {
+    ({ blobs } = await list({ prefix: saltedTripsPrefix(), limit: 1 }));
+  } catch (e) {
+    throw new RegistryUnreadableError('trip registry is missing and the trips inventory failed: ' + e.message);
+  }
+  if (blobs && blobs.length) {
+    throw new RegistryUnreadableError('trip registry is missing but trip data exists: refusing to recreate the registry');
+  }
+}
+
 const REGISTRY_WRITE_ATTEMPTS = 3;
 
 // updateRegistry(mutate): the ONLY path that writes the registry.
@@ -122,6 +159,14 @@ async function updateRegistry(mutate) {
   let lastError = null;
   for (let attempt = 0; attempt < REGISTRY_WRITE_ATTEMPTS; attempt++) {
     const state = await readRegistryState(); // throws on UNREADABLE: no write
+    if (!state.found) {
+      // MISSING: first creation is allowed only over a trips
+      // namespace that is still empty -- a missing registry under
+      // live trips is an anomaly and refuses here, before mutate
+      // runs or anything is written. (FOUND/UNREADABLE paths never
+      // pay for the inventory.)
+      await assertRegistryMayBeCreated();
+    }
     const next = mutate(JSON.parse(JSON.stringify(state.data)));
     if (state.found && JSON.stringify(next) === JSON.stringify(state.data)) {
       return { data: state.data, changed: false };
