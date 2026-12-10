@@ -29,6 +29,12 @@
 //    simultaneous presses serializes on the ETag instead of all
 //    reading the same count and passing together; a press that cannot
 //    be counted exactly within the bound fails closed.
+//  - contention response text (Claude msg 247): a fail-closed refusal
+//    keeps the allowance-exhausted verdict (the watchdog reads the
+//    verdict, not the response), but its HTTP text is its own --
+//    "Too many simultaneous manual rebuilds. Try again in a moment." --
+//    because the allowance was not reached on that path; only genuine
+//    exhaustion carries the msg 243 allowance text.
 //
 // The @vercel/blob import is redirected to the in-memory stub via
 // test/stub-hooks.mjs; Anthropic is stubbed at the fetch layer, like the
@@ -243,8 +249,7 @@ test('forced allowance: runs 1-10 are admitted and recorded, the 11th is refused
   const res = mockRes();
   await handler({ method: 'GET', headers: AUTH, query: { key: 'events_intel', force: '1' } }, res);
   assert.equal(res.statusCode, 429);
-  assert.match(res.body.error, /allowance/i, 'refusal names the allowance: ' + res.body.error);
-  assert.match(res.body.error, /scheduled runs are unaffected/i, 'refusal states scheduled runs are unaffected');
+  assert.equal(res.body.error, 'Manual rebuild allowance reached. Max 10 forced runs per day; scheduled runs are unaffected.', 'genuine exhaustion carries the msg 243 text verbatim');
   assert.doesNotMatch(res.body.error, /force=1|override/i, 'refusal presents no override');
   assert.equal(anthropicRequests.length, 10, 'refused run made no model call');
   const newPuts = (globalThis.__blobState.putCalls || []).slice(putsBefore);
@@ -333,7 +338,7 @@ test('forced allowance burst: 20 simultaneous presses admit exactly 10 and count
   const refused = ress.filter((r) => r.statusCode === 429);
   assert.equal(admitted.length, 10, 'exactly the allowance is admitted (got ' + admitted.length + ' admitted, ' + refused.length + ' refused)');
   assert.equal(refused.length, 10, 'the rest of the burst is refused');
-  for (const r of refused) assert.match(r.body.error, /Manual rebuild allowance reached/, 'burst refusals use the plain allowance text');
+  for (const r of refused) assert.equal(r.body.error, 'Manual rebuild allowance reached. Max 10 forced runs per day; scheduled runs are unaffected.', 'burst refusals are genuine exhaustion and carry the msg 243 text verbatim');
   assert.equal(anthropicRequests.length, 10, 'only the admitted presses built');
   assert.equal(stored('twize/forced_run_count_' + today + '.json').count, 10, 'the stored count is exactly the allowance -- no overshoot, no lost press');
   const gateRecs = gateRecords('forced-allowance');
@@ -387,12 +392,13 @@ test('forced allowance: persistent write contention fails closed -- refused, cou
   const res = mockRes();
   await handler({ method: 'GET', headers: AUTH, query: { key: 'events_intel', force: '1' } }, res);
   assert.equal(res.statusCode, 429, 'a press that cannot be counted exactly is refused, not admitted');
-  assert.match(res.body.error, /Manual rebuild allowance reached/, 'the refusal uses the allowance-exhausted shape: ' + res.body.error);
+  assert.equal(res.body.error, 'Too many simultaneous manual rebuilds. Try again in a moment.', 'the contention refusal has its own text (msg 247) -- the allowance was not reached: ' + res.body.error);
   assert.equal(anthropicRequests.length, 0, 'the refused press built nothing');
   assert.equal(stored(key).count, 3, 'the stored count is unchanged');
   const refusedRecs = gateRecords('forced-allowance').filter((r) => r.rec.outcome === 'allowance-exhausted');
   assert.equal(refusedRecs.length, 1, 'the failure is recorded as a gate verdict');
   assert.equal(refusedRecs[0].rec.allowance, 10);
+  assert.equal(refusedRecs[0].rec.count, 3, 'the verdict keeps the frozen shape with the truthful last-read count');
   const ends = allRecords().filter((r) => r.kind === 'end');
   assert.equal(ends[ends.length - 1].rec.outcome, 'allowance-exhausted', 'the refused run closes with the exhaustion outcome');
 });
