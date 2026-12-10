@@ -10,35 +10,38 @@
 // One environment variable carries the secret:
 //   BLOB_PATH_SALT       the current value
 //
-// Read order is the salted path first, then the bare (pre-salt) path:
-// a reader can therefore still find any data written before the salt
-// existed. Writes go ONLY to the salted path.
+// There is exactly ONE tier: the current salt's path. Reads list only
+// the salted key; writes go only to the salted key. No code path in
+// this module constructs a salt-less (bare) key for these namespaces:
+// the pre-salt layout is retired, its stored objects are deleted, and
+// a salt-less path for trip data is computable by anyone who can read
+// the (public) source -- so it must never be buildable again.
 //
-// When the variable is unset, every key is the bare path (the
-// pre-hardening layout; local/test behavior, no lockout).
+// FAIL CLOSED: with BLOB_PATH_SALT unset or empty, EVERY key
+// construction here throws. A missing salt is a configuration error,
+// never a reason to fall back to a guessable path: a writer that
+// cannot build the salted key fails its request, and a reader has
+// nothing legitimate to read. (Dec 10, 2026, Claude msg 239: the bare
+// tier was a fail-open -- one mistaken env edit would have silently
+// sent writes to salt-less paths.)
 //
 // The value is never logged, returned, or written anywhere by this
 // module; callers must uphold the same rule for the keys built here.
 const SALT = (process.env.BLOB_PATH_SALT || '').trim();
 
-// The salt all writes use.
-export const WRITE_SALT = SALT;
-
-// Ordered path segments for reads: the current salt, then '' (the
-// bare path). The bare segment is always last.
-export function readSegments() {
-  const segs = [];
-  if (SALT) segs.push(SALT);
-  segs.push('');
-  return segs;
+function saltedSegment() {
+  if (!SALT) {
+    throw new Error('BLOB_PATH_SALT is not configured: refusing to construct a salt-less storage key');
+  }
+  return SALT;
 }
 
-function keyFor(seg, name) {
-  return seg ? ('twize/' + seg + '/' + name) : ('twize/' + name);
+function keyFor(name) {
+  return 'twize/' + saltedSegment() + '/' + name;
 }
 
 function readKeys(name) {
-  return readSegments().map((seg) => keyFor(seg, name));
+  return [keyFor(name)];
 }
 
 // --- Trip registry ---------------------------------------------------
@@ -46,7 +49,7 @@ export function registryReadKeys() {
   return readKeys('trip_registry.json');
 }
 export function registryWriteKey() {
-  return keyFor(WRITE_SALT, 'trip_registry.json');
+  return keyFor('trip_registry.json');
 }
 
 // --- Per-trip blobs --------------------------------------------------
@@ -54,15 +57,15 @@ export function tripReadKeys(tripId) {
   return readKeys('trip_' + tripId + '.json');
 }
 export function tripWriteKey(tripId) {
-  return keyFor(WRITE_SALT, 'trip_' + tripId + '.json');
+  return keyFor('trip_' + tripId + '.json');
 }
 
 // --- Onboarding drafts (prefix form: drafts are listed by prefix) ----
 export function draftReadPrefixes() {
-  return readSegments().map((seg) => keyFor(seg, 'onboarding-drafts') + '/');
+  return [keyFor('onboarding-drafts') + '/'];
 }
 export function draftWritePrefix() {
-  return keyFor(WRITE_SALT, 'onboarding-drafts') + '/';
+  return keyFor('onboarding-drafts') + '/';
 }
 export function draftWriteKey(code) {
   return draftWritePrefix() + code + '.json';
@@ -73,23 +76,5 @@ export function notesReadKeys() {
   return readKeys('vipnotes.json');
 }
 export function notesWriteKey() {
-  return keyFor(WRITE_SALT, 'vipnotes.json');
-}
-
-// The salt segment a pathname sits under, or null when the pathname is
-// not inside any salted namespace this module knows. Used by store
-// tooling to classify store objects without ever printing a segment:
-// callers compare the returned segment against the ones they derived
-// from the environment and report only names and counts.
-export function saltedName(pathname) {
-  if (typeof pathname !== 'string' || !pathname.startsWith('twize/')) return null;
-  const rest = pathname.slice('twize/'.length);
-  const slash = rest.indexOf('/');
-  if (slash < 0) return null;
-  const name = rest.slice(slash + 1);
-  if (name === 'trip_registry.json' || name === 'vipnotes.json' ||
-      /^trip_[^/]+\.json$/.test(name) || name.startsWith('onboarding-drafts/')) {
-    return name;
-  }
-  return null;
+  return keyFor('vipnotes.json');
 }

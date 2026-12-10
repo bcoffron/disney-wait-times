@@ -37,7 +37,7 @@ import { readBlobJson } from './blob.js';
 // cron-push-monitor / cron-booking-alerts / plan-changed: the registry
 // lives behind an unguessable path segment, and the read keys come from
 // the one shared home (api/lib/salt-paths.js): the salted key
-// first, then the bare key. Never log a salted key.
+// only. Never log a salted key.
 import { registryReadKeys } from './salt-paths.js';
 const registryKeys = registryReadKeys;
 
@@ -139,7 +139,7 @@ export function buildRoleMap(registry) {
   return { byCode: byCode, byTrip: byTrip, ok: true };
 }
 
-// The registry read behind loadRoleMap: salted-first, bare fallback,
+// The registry read behind loadRoleMap: salted only,
 // via the shared suffix-tolerant reader (same discipline as
 // plan-changed's readRegistry). Returns null when nothing could be
 // read -- the caller-visible difference between "no registry" and

@@ -62,14 +62,14 @@ const BASE_ITEMS = [
 const HELD_RISE = [{ ride: RISE, returnStart: '10:30 AM', returnEnd: '11:30 AM', day: 1 }];
 
 globalThis.__heldBlobTable = {
-  'twize/trip_registry.json': {
+  'twize/fixture-salt/trip_registry.json': {
     TESTDL: { tripId: 'dl-trip', role: 'admin', status: 'active' },
   },
   'twize/park_intel_dl_stable.json': {
     data: { sections: { LAND_MAP: 'lands', WAIT_PATTERNS: 'waits', CROWD_FLOW: 'crowds', WALKING_ROUTES: 'walks' } },
   },
   'twize/park_intel_dl_dynamic.json': { data: { sections: { CURRENT_CLOSURES: 'none' } } },
-  'twize/trip_dl-trip.json': {
+  'twize/fixture-salt/trip_dl-trip.json': {
     tripConfig: {
       location: 'Disneyland',
       days: [
@@ -114,6 +114,8 @@ class FixedDate extends RealDate {
 globalThis.Date = FixedDate;
 console.log = () => {};
 
+
+process.env.BLOB_PATH_SALT = 'fixture-salt';
 const mod = await import('../api/reoptimize.js');
 const handler = mod.default;
 

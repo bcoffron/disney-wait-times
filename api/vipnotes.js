@@ -3,8 +3,8 @@ import Pusher from 'pusher';
 // Secret path-prefix hardening (mirrors api/trip.js): the notes record
 // lives behind the same unguessable path segment as the trip blobs, so
 // its fixed public URL is not guessable. Key construction lives in
-// api/lib/salt-paths.js: reads try the salted path, then the bare
-// path; writes go to the salted path only. Never log a salted key or
+// api/lib/salt-paths.js: reads and writes use the salted path
+// only. Never log a salted key or
 // full pathname.
 import { notesReadKeys, notesWriteKey } from './lib/salt-paths.js';
 

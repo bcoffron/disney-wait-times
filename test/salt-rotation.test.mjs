@@ -1,16 +1,19 @@
 // Tests for the salted blob paths (api/lib/salt-paths.js): one shared
 // key-construction home for the trip registry, per-trip blobs,
-// onboarding drafts and the shared VIP notes record. Writers put every
-// object at the current-salt path; readers try the salted path first
-// and fall back to the bare (pre-salt) path, so data written before
-// the salt existed stays reachable.
+// onboarding drafts and the shared VIP notes record. There is a single
+// tier: writers and readers use the current-salt path only. The bare
+// (pre-salt) tier is retired -- its objects are deleted, and no code
+// may construct a salt-less key for these namespaces again.
 //
-// The defect class this guards: a key-construction drift (a writer and
-// a reader disagreeing on the path) instantly orphans stored trips --
-// the registry read finds nothing, every code reads "not found", and
-// the first save writes a fresh registry containing only itself. The
-// shared home plus the read fallback is what keeps every stored
-// object reachable.
+// The defect classes this guards: (1) a key-construction drift (a
+// writer and a reader disagreeing on the path) instantly orphans
+// stored trips -- the registry read finds nothing, every code reads
+// "not found", and the first save writes a fresh registry containing
+// only itself; the shared home is what keeps every stored object
+// reachable. (2) A fail-open on a missing salt: with BLOB_PATH_SALT
+// unset, key construction used to fall back to the bare path -- a
+// path anyone can compute from the public source. Key construction
+// now throws instead (fail closed, Dec 10, 2026, Claude msg 239).
 //
 // Run with Node's built-in runner (no new dependencies):
 //   node --test test/salt-rotation.test.mjs
@@ -149,32 +152,38 @@ test.before(async () => {
 });
 
 // ------------------------------------------------------------ lib: key tiers
-test('lib: no salt configured -> every key is the bare path', async () => {
+test('lib: no salt configured -> read-key construction throws (fail closed)', async () => {
   delete process.env.BLOB_PATH_SALT;
   const lib = await import('../api/lib/salt-paths.js?case=none');
-  assert.deepEqual(lib.registryReadKeys(), ['twize/trip_registry.json']);
-  assert.equal(lib.registryWriteKey(), 'twize/trip_registry.json');
-  assert.deepEqual(lib.tripReadKeys('abc'), ['twize/trip_abc.json']);
-  assert.equal(lib.tripWriteKey('abc'), 'twize/trip_abc.json');
-  assert.deepEqual(lib.draftReadPrefixes(), ['twize/onboarding-drafts/']);
-  assert.equal(lib.draftWriteKey('CODE1'), 'twize/onboarding-drafts/CODE1.json');
-  assert.deepEqual(lib.notesReadKeys(), ['twize/vipnotes.json']);
-  assert.equal(lib.notesWriteKey(), 'twize/vipnotes.json');
+  assert.throws(() => lib.registryReadKeys(), /BLOB_PATH_SALT/);
+  assert.throws(() => lib.tripReadKeys('abc'), /BLOB_PATH_SALT/);
+  assert.throws(() => lib.draftReadPrefixes(), /BLOB_PATH_SALT/);
+  assert.throws(() => lib.notesReadKeys(), /BLOB_PATH_SALT/);
   process.env.BLOB_PATH_SALT = CUR;
 });
 
-test('lib: current salt set -> read [current, bare], write current', async () => {
+test('lib: no salt configured -> write-key construction throws (fail closed)', async () => {
+  delete process.env.BLOB_PATH_SALT;
+  const lib = await import('../api/lib/salt-paths.js?case=none-write');
+  assert.throws(() => lib.registryWriteKey(), /BLOB_PATH_SALT/);
+  assert.throws(() => lib.tripWriteKey('abc'), /BLOB_PATH_SALT/);
+  assert.throws(() => lib.draftWritePrefix(), /BLOB_PATH_SALT/);
+  assert.throws(() => lib.draftWriteKey('CODE1'), /BLOB_PATH_SALT/);
+  assert.throws(() => lib.notesWriteKey(), /BLOB_PATH_SALT/);
+  process.env.BLOB_PATH_SALT = CUR;
+});
+
+test('lib: current salt set -> read keys are [salted] only, write salted', async () => {
   process.env.BLOB_PATH_SALT = CUR;
   const lib = await import('../api/lib/salt-paths.js?case=cur');
-  assert.deepEqual(lib.registryReadKeys(), [curKey('trip_registry.json'), 'twize/trip_registry.json']);
+  assert.deepEqual(lib.registryReadKeys(), [curKey('trip_registry.json')]);
   assert.equal(lib.registryWriteKey(), curKey('trip_registry.json'));
-  assert.deepEqual(lib.tripReadKeys('abc'), [curKey('trip_abc.json'), 'twize/trip_abc.json']);
+  assert.deepEqual(lib.tripReadKeys('abc'), [curKey('trip_abc.json')]);
   assert.equal(lib.tripWriteKey('abc'), curKey('trip_abc.json'));
-  assert.deepEqual(lib.draftReadPrefixes(), [curKey('onboarding-drafts') + '/', 'twize/onboarding-drafts/']);
+  assert.deepEqual(lib.draftReadPrefixes(), [curKey('onboarding-drafts') + '/']);
   assert.equal(lib.draftWriteKey('CODE1'), curKey('onboarding-drafts/CODE1.json'));
-  assert.deepEqual(lib.notesReadKeys(), [curKey('vipnotes.json'), 'twize/vipnotes.json']);
+  assert.deepEqual(lib.notesReadKeys(), [curKey('vipnotes.json')]);
   assert.equal(lib.notesWriteKey(), curKey('vipnotes.json'));
-  assert.equal(lib.WRITE_SALT, CUR);
 });
 
 // ------------------------------------------------------------ trip handler
@@ -199,15 +208,17 @@ test('trip GET resolves a code whose data lives under the current salt', async (
   assert.equal(res.payload.hasTrip, true);
 });
 
-test('trip GET falls back to the bare path for pre-salt data', async () => {
+test('trip GET does not read the retired bare path: bare-only data is invisible', async () => {
   freshTable();
+  // Registry and trip exist ONLY at the bare (pre-salt) path. The bare
+  // tier is retired: the salted read must not find them, so the code
+  // reads as not found rather than resolving through a guessable path.
   seed(bareKey('trip_registry.json'), ROT_REG);
   seed(bareKey('trip_' + ROT_TRIP + '.json'), ROT_TRIP_DATA);
   const res = mockRes();
   await tripHandler({ method: 'GET', headers: {}, query: { code: ROT_CODE } }, res);
-  assert.equal(res.statusCode, 200, JSON.stringify(res.payload));
-  assert.equal(res.payload.valid, true);
-  assert.equal(res.payload.hasTrip, true);
+  assert.equal(res.statusCode, 404, JSON.stringify(res.payload));
+  assert.equal(res.payload.valid, false);
 });
 
 test('trip GET draft resolves under the current salt tier', async () => {
@@ -222,8 +233,8 @@ test('trip GET draft resolves under the current salt tier', async () => {
 test('trip POST save writes the trip blob to the current salt path only', async () => {
   freshTable();
   seed(curKey('trip_registry.json'), ROT_REG);
-  // A pre-salt copy of the trip at the bare path: the save must not
-  // land there, and the bare copy must be left untouched.
+  // A legacy copy of the trip at the retired bare path: the save must
+  // not land there, and the bare copy must be left untouched.
   seed(bareKey('trip_' + ROT_TRIP + '.json'), { marker: 'pre-salt copy' });
   const bareBefore = stored(bareKey('trip_' + ROT_TRIP + '.json'));
   const res = mockRes();

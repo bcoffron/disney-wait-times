@@ -30,8 +30,8 @@
 // Storage:
 //   twize/push-subs/<tripCode>.json        -- web subscriptions (read)
 //   twize/push-devices/<tripCode>.json     -- APNs device tokens (read)
-//   twize/trip_registry.json               -- code -> { tripId, status, expires }
-//   twize/trip_<tripId>.json               -- tripData.tripConfig (days, wishes)
+//   twize/<salted>/trip_registry.json      -- code -> { tripId, status, expires }
+//   twize/<salted>/trip_<tripId>.json      -- tripData.tripConfig (days, wishes)
 //   twize/booking-alert-state/<tripCode>.json -- per-trip sent markers (dedupe)
 //
 // Schedule (vercel.json): "30 12 * * *" UTC. Vercel cron times are UTC and do
@@ -60,7 +60,7 @@ export const BOOKING_WINDOW_DAYS = 60;
 // Secret path-prefix hardening -- identical to cron-push-monitor: the
 // registry and per-trip blobs live behind an unguessable path segment,
 // and read keys come from the one shared home (api/lib/salt-paths.js):
-// the salted key first, then the bare key. Subs, devices and
+// the salted key only. Subs, devices and
 // state keys are NOT salted. Never log a salted key.
 import { registryReadKeys, tripReadKeys } from './lib/salt-paths.js';
 const bookingStateKey = (tripCode) => 'twize/booking-alert-state/' + tripCode + '.json';
@@ -676,7 +676,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, trips: 0, today: todayYmd, note: 'no subscribed trips' });
     }
 
-    // ---- 2. registry: code -> tripId (salted-first, bare-fallback) ----
+    // ---- 2. registry: code -> tripId (salted) ----
     // The run's ONE registry read also builds the role map (routing
     // PR 2): each code's role resolves from its own registry entry.
     const registryRaw = await readSaltedDualBlob(registryReadKeys());

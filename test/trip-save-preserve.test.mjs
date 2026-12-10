@@ -57,12 +57,12 @@ register('data:text/javascript;base64,' + Buffer.from(hooksSrc).toString('base64
 
 // ---------------------------------------------------------------- setup
 delete process.env.ADMIN_KEY;
-delete process.env.BLOB_PATH_SALT;
+process.env.BLOB_PATH_SALT = 'fixture-salt';
 
 const TRIP_ID = 'preserve-trip';
 const CODE = 'PRESERVE1';
-const REG_KEY = 'twize/trip_registry.json';
-const TRIP_KEY = 'twize/trip_' + TRIP_ID + '.json';
+const REG_KEY = 'twize/fixture-salt/trip_registry.json';
+const TRIP_KEY = 'twize/fixture-salt/trip_' + TRIP_ID + '.json';
 
 const ITEMS_A = [
   { t: '7:00 AM', h: 'Arrival & Security', type: 'tip', n: '' },

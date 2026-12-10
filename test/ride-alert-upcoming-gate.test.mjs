@@ -79,7 +79,7 @@ process.env.VAPID_PUBLIC_KEY = 'gate-pub';
 process.env.VAPID_PRIVATE_KEY = 'gate-priv';
 delete process.env.APNS_KEY_ID;
 delete process.env.APNS_KEY_P8;
-delete process.env.BLOB_PATH_SALT;
+process.env.BLOB_PATH_SALT = 'fixture-salt';
 
 const monitor = await import('../api/cron-push-monitor.js');
 const handler = monitor.default;
@@ -164,12 +164,12 @@ function seedTrip(opts) {
   const code = o.code || 'GATE01';
   const tripId = o.tripId || 'gate-trip-1';
   const ymd = ptNow().ymd;
-  seedBlob('twize/trip_registry.json', { [code]: { tripId: tripId, status: 'active', role: 'admin' } });
+  seedBlob('twize/fixture-salt/trip_registry.json', { [code]: { tripId: tripId, status: 'active', role: 'admin' } });
   seedBlob('twize/push-subs/' + code + '.json', {
     tripCode: code,
     subscriptions: [{ endpoint: 'https://push.test/1', keys: { p256dh: 'a', auth: 'b' } }],
   });
-  seedBlob('twize/trip_' + tripId + '.json', {
+  seedBlob('twize/fixture-salt/trip_' + tripId + '.json', {
     tripConfig: {
       days: [{ date: longDate(ymd), park: 'Disneyland' }],
       schedule: { days: [{ park: 'Disneyland', items: o.items || [] }] },
@@ -492,7 +492,7 @@ test('handler: a rework that moves the ride later revives its alerts on the next
   await sweep();
   assert.equal(wpCount(), 0);
   // The rework lands: same trip, the ride now sits in the evening.
-  seedBlob('twize/trip_' + seeded.tripId + '.json', {
+  seedBlob('twize/fixture-salt/trip_' + seeded.tripId + '.json', {
     tripConfig: {
       days: [{ date: longDate(ptNow().ymd), park: 'Disneyland' }],
       schedule: { days: [{ park: 'Disneyland', items: [rideItem(SM, FUTURE)] }] },
@@ -512,7 +512,7 @@ test('handler: still-spiked ride re-planned later alerts through the high class'
   globalThis.__liveDL = [liveRide(SM, 50)];
   await sweep();
   assert.equal(wpCount(), 0, 'crossing while done: suppressed, but recorded');
-  seedBlob('twize/trip_' + seeded.tripId + '.json', {
+  seedBlob('twize/fixture-salt/trip_' + seeded.tripId + '.json', {
     tripConfig: {
       days: [{ date: longDate(ptNow().ymd), park: 'Disneyland' }],
       schedule: { days: [{ park: 'Disneyland', items: [rideItem(SM, FUTURE)] }] },
@@ -551,7 +551,7 @@ test('handler: a reshuffle sweep that revives several rides still sends at most 
   assert.equal(readState(seeded.tripId).alertSuppressions.count, 3);
   assert.equal(readState(seeded.tripId).alertSuppressions.rides.length, 3);
   // One rework moves all three to the evening; all three are still hot.
-  seedBlob('twize/trip_' + seeded.tripId + '.json', {
+  seedBlob('twize/fixture-salt/trip_' + seeded.tripId + '.json', {
     tripConfig: {
       days: [{ date: longDate(ptNow().ymd), park: 'Disneyland' }],
       schedule: { days: [{ park: 'Disneyland', items: [rideItem(SM, FUTURE), rideItem(INDY, FUTURE), rideItem(MATT, FUTURE)] }] },

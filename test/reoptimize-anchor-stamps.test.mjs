@@ -169,7 +169,7 @@ register('data:text/javascript;base64,' + Buffer.from(hooksSrc).toString('base64
 
 process.env.ANTHROPIC_API_KEY = 'test-key';
 delete process.env.ADMIN_KEY;
-delete process.env.BLOB_PATH_SALT;
+process.env.BLOB_PATH_SALT = 'fixture-salt';
 
 const DL = 'Disneyland';
 const SM = 'Space Mountain';
@@ -192,14 +192,14 @@ const CATALOG = {
 // confirmed Blue Bayou reservation, a held Space Mountain return, and a
 // VIP window, so the record-keyed checks run and pass on this legal plan.
 globalThis.__anchorP4BlobTable = {
-  'twize/trip_registry.json': {
+  'twize/fixture-salt/trip_registry.json': {
     ANCHORP4: { tripId: 'anchor-p4-trip', role: 'admin', status: 'active' },
   },
   'twize/park_intel_dl_stable.json': {
     data: { sections: { LAND_MAP: 'lands', WAIT_PATTERNS: 'waits', CROWD_FLOW: 'crowds', WALKING_ROUTES: 'walks', CATALOG } },
   },
   'twize/park_intel_dl_dynamic.json': { data: { sections: { CURRENT_CLOSURES: 'All attractions operating today.' } } },
-  'twize/trip_anchor-p4-trip.json': {
+  'twize/fixture-salt/trip_anchor-p4-trip.json': {
     tripConfig: {
       location: 'Disneyland',
       days: [

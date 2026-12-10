@@ -87,9 +87,9 @@ register('data:text/javascript;base64,' + Buffer.from(hooksSrc).toString('base64
 
 // ---------------------------------------------------------------- setup
 delete process.env.ADMIN_KEY;
-delete process.env.BLOB_PATH_SALT;
+process.env.BLOB_PATH_SALT = 'fixture-salt';
 
-const REG_KEY = 'twize/trip_registry.json';
+const REG_KEY = 'twize/fixture-salt/trip_registry.json';
 const STABLE_KEY = 'twize/park_intel_dl_stable.json';
 const DYNAMIC_KEY = 'twize/park_intel_dl_dynamic.json';
 const CODES = { SEAM1: 'seam-trip', BEAU01: 'beau01-seam-trip' };
@@ -119,10 +119,10 @@ function seedBlob(storedTripData) {
     [REG_KEY]: JSON.stringify(Object.fromEntries(Object.entries(CODES).map(([code, tripId]) => [code, { tripId, role: 'admin', status: 'active' }]))),
     ...CACHE_BLOBS,
   };
-  if (storedTripData) table['twize/trip_' + CODES.SEAM1 + '.json'] = JSON.stringify(storedTripData);
+  if (storedTripData) table['twize/fixture-salt/trip_' + CODES.SEAM1 + '.json'] = JSON.stringify(storedTripData);
   globalThis.__seamBlobTable = table;
 }
-function storedRaw(tripId) { return globalThis.__seamBlobTable['twize/trip_' + tripId + '.json']; }
+function storedRaw(tripId) { return globalThis.__seamBlobTable['twize/fixture-salt/trip_' + tripId + '.json']; }
 function storedTrip(tripId) { return JSON.parse(storedRaw(tripId)); }
 
 let handler;

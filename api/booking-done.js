@@ -10,8 +10,8 @@
 // already returns, so the poll renderer needs no new read path.
 //
 // Auth mirrors api/map-diagnostics.js / api/push-test.js exactly: the
-// registry resolves the session from the presented code (salted-first
-// / bare-fallback read, 60s cache); the code's suffix is never parsed
+// registry resolves the session from the presented code (salted
+// read, 60s cache); the code's suffix is never parsed
 // and a client-sent role is never read. Writes require an ACTIVE,
 // unexpired session -- leader OR guest (party semantics: any member
 // may mark done); unknown code -> 401, known-but-inactive/expired ->
@@ -30,7 +30,7 @@ import { markBookingDone, readBookingDone, safeBookingEpisodeId } from './push-e
 export { safeTripCode };
 
 // ---- Registry-backed session resolution (restoration step ii) ------------
-// Identical shape to api/map-diagnostics.js: salted-first / bare-fallback
+// Identical shape to api/map-diagnostics.js: salted
 // registry read, 60s cache; role resolved SERVER-SIDE from the registry
 // entry -- the presented code is only the lookup key.
 let _authRegCache = null, _authRegCacheAt = 0;

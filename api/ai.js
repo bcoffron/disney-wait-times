@@ -4,7 +4,7 @@ import { registryReadKeys } from './lib/salt-paths.js';
 // --- Registry-backed trip-code validation (Oct 2026 lockdown) ---
 // A trip code is valid only if it was actually issued (present in the trip
 // registry) — the old shape-only check accepted any string of N+ chars.
-// Same salted-first/bare-fallback registry read as api/trip.js, 60s cache.
+// Same salted registry read as api/trip.js, 60s cache.
 let _authRegCache = null, _authRegCacheAt = 0;
 async function _readAuthRegistry() {
   try {

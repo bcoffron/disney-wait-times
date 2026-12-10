@@ -78,8 +78,8 @@ async function writeJsonBlob(pathname, obj) {
 }
 
 // ---------------------------------------------------------------------------
-// Registry: the single source of role + trip identity. DUAL-READ, SALTED
-// FIRST, with fallback to the bare key (migration tolerance). Mirrors the
+// Registry: the single source of role + trip identity. SALTED
+// READ ONLY (single tier). Mirrors the
 // reader in api/push-test.js / api/trip.js.
 // ---------------------------------------------------------------------------
 async function readRegistry() {

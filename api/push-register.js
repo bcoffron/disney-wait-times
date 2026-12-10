@@ -54,7 +54,7 @@ export function capDevicesPerPlatform(devices) {
 }
 
 // ---- Registry-backed trip-code validation (same pattern as
-// api/generateschedule.js: salted-first / bare-fallback read, 60s cache) ----
+// api/generateschedule.js: salted read, 60s cache) ----
 let _authRegCache = null, _authRegCacheAt = 0;
 async function _isRegisteredTripCode(code) {
   if (!code || typeof code !== 'string') return false;

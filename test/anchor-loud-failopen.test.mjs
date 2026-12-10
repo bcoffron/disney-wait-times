@@ -83,7 +83,7 @@ register('data:text/javascript;base64,' + Buffer.from(hooksSrc).toString('base64
 // ---------------------------------------------------------------- setup
 process.env.ANTHROPIC_API_KEY = 'test-key';
 delete process.env.ADMIN_KEY;
-delete process.env.BLOB_PATH_SALT;
+process.env.BLOB_PATH_SALT = 'fixture-salt';
 
 // Console capture: the seams' loud lines are the subject. log is
 // silenced; warn and error are recorded separately so a case can prove
@@ -123,11 +123,11 @@ function poisonHeld(day, msg) {
   return rec;
 }
 
-const REG_KEY = 'twize/trip_registry.json';
+const REG_KEY = 'twize/fixture-salt/trip_registry.json';
 const STABLE_KEY = 'twize/park_intel_dl_stable.json';
 const DYNAMIC_KEY = 'twize/park_intel_dl_dynamic.json';
-const SEAM_TRIP_KEY = 'twize/trip_seam-p8-trip.json';
-const REOPT_TRIP_KEY = 'twize/trip_anchor-p8l-trip.json';
+const SEAM_TRIP_KEY = 'twize/fixture-salt/trip_seam-p8-trip.json';
+const REOPT_TRIP_KEY = 'twize/fixture-salt/trip_anchor-p8l-trip.json';
 
 let proposal = null;
 globalThis.fetch = async (url) => {
