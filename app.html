@@ -6156,6 +6156,27 @@ function renderDayTipsCard(dayIdx){
 // availability language (Beau's LINK-ONLY decision). This is NOT the
 // reservation panel: the Item-6a gate (diningResAllowed) is separate,
 // and quick-service cards get details + link with no reservation UI.
+// Stale menu-highlight rule (Claude msg 241): a dining card whose
+// verified highlights were stamped from not-current intel carries the
+// date they were last confirmed (e.dining.menuAsOf, stored ON the card
+// at generation time -- never looked up here; the venue's CURRENT
+// status is not consulted, so later intel can never re-date old text).
+// Under 60 days old the highlights show, labeled with their as-of
+// date; at 60+ days they hide behind a pointer to the Disneyland app.
+// The same 60 days is the server carry-forward age-out clock. Returns
+// null for unstamped cards (fresh intel, or a card saved before the
+// stamp existed) -- those render exactly as before.
+function tpcpMenuStaleState(asOf){
+  if(!asOf||typeof asOf!=='string')return null;
+  var t=Date.parse(asOf+'T00:00:00Z');
+  if(isNaN(t))return null;
+  var now=new Date();
+  var today=Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate());
+  var ageDays=Math.floor((today-t)/86400000);
+  var months=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  var d=new Date(t);
+  return {ageDays:ageDays,hidden:ageDays>=60,label:months[d.getUTCMonth()]+' '+d.getUTCDate()};
+}
 function diningDetailsHtml(e){
   if(!e||(e.type!=='dining'&&e.type!=='quickservice'&&e.type!=='snack'))return '';
   var top=(e.dining&&e.dining.topPick)||e.topPick||'';
@@ -6163,21 +6184,35 @@ function diningDetailsHtml(e){
   var kids=(e.dining&&e.dining.kidsOption)||e.kids||'';
   var vegan=(e.dining&&e.dining.veganOption)||'';
   var gf=(e.dining&&e.dining.gfOption)||'';
+  var stale=tpcpMenuStaleState(e.dining&&e.dining.menuAsOf);
   var row=function(label,val){return '<div class="dining-meal-row"><span class="dining-meal-label">'+label+'</span><span class="dining-meal-text">'+fixEncoding(val)+'</span></div>';};
   var h='';
-  if(top||veg||kids||vegan||gf){
+  if(stale&&stale.hidden){
+    h+='<div class="dining-meal-list"><div class="dining-meal-row"><span class="dining-meal-text">Check the Disneyland app for current menu.</span></div></div>';
+  } else if(top||veg||kids||vegan||gf){
     h+='<div class="dining-meal-list">'
       +(top?row('Top pick:',top):'')
       +(veg?row('Veg:',veg):'')
       +(vegan?row('Vegan:',vegan):'')
       +(gf?row('GF:',gf):'')
       +(kids?row('Kids:',kids):'')
-      +'</div>';
+      +'</div>'
+      +(stale?'<div class="dining-menu-asof">Menu details as of '+stale.label+'</div>':'');
   }
   if(e.diningUrl){
     h+='<div class="dining-menu-link"><a href="'+e.diningUrl+'" target="_blank" rel="noopener">Menu &amp; photos at Disney &rsaquo;</a></div>';
   }
   return h;
+}
+
+// The same highlights echoed on cards of other types that carry a
+// dining object (legacy shapes). The msg 241 stale rule applies here
+// too: hidden at 60+ days behind the same pointer, labeled under it.
+function diningEchoHtml(e){
+  if(!e||!e.dining||e.type==='dining'||e.type==='quickservice'||e.type==='snack')return '';
+  var stale=tpcpMenuStaleState(e.dining.menuAsOf);
+  if(stale&&stale.hidden)return '<div class="dining-meal-list"><div class="dining-meal-row"><span class="dining-meal-text">Check the Disneyland app for current menu.</span></div></div>';
+  return '<div class="dining-meal-list"><div class="dining-meal-row"><svg class="dining-meal-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#D4893A" stroke-width="2.5" stroke-linecap="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg><span class="dining-meal-label">Top pick:</span><span class="dining-meal-text">'+fixEncoding(e.dining.topPick)+'</span></div><div class="dining-meal-row"><svg class="dining-meal-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#4A7A7C" stroke-width="2" stroke-linecap="round"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/></svg><span class="dining-meal-label">Veg:</span><span class="dining-meal-text">'+fixEncoding(e.dining.vegOption)+'</span></div><div class="dining-meal-row"><svg class="dining-meal-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#4A7A7C" stroke-width="2" stroke-linecap="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span class="dining-meal-label">Kids:</span><span class="dining-meal-text">'+fixEncoding(e.dining.kidsOption)+'</span></div></div>'+(stale?'<div class="dining-menu-asof">Menu details as of '+stale.label+'</div>':'');
 }
 
 function diningResAllowed(e){
@@ -6197,7 +6232,7 @@ function diningResAllowed(e){
 // carries) -- stashed here because openDiningPanel is invoked with indices.
 function stashDiningPanel(dayIdx,secIdx,entryIdx,e){
   if(!window._dpData)window._dpData={};
-  window._dpData[dayIdx+'_'+secIdx+'_'+entryIdx]={venue:e.venue||'',land:e.land||'',service:e.venueService||'',policy:e.venueResPolicy||'',topPick:(e.dining&&e.dining.topPick)||e.topPick||'',veg:(e.dining&&e.dining.vegOption)||e.veg||'',kids:(e.dining&&e.dining.kidsOption)||e.kids||''};
+  window._dpData[dayIdx+'_'+secIdx+'_'+entryIdx]={venue:e.venue||'',land:e.land||'',service:e.venueService||'',policy:e.venueResPolicy||'',topPick:(e.dining&&e.dining.topPick)||e.topPick||'',veg:(e.dining&&e.dining.vegOption)||e.veg||'',kids:(e.dining&&e.dining.kidsOption)||e.kids||'',menuAsOf:(e.dining&&e.dining.menuAsOf)||''};
 }
 function openDiningPanel(dayIdx,si,ei,dname,landCtx){
   var panelId='dp_'+dayIdx+'_'+si+'_'+ei;
@@ -6249,12 +6284,16 @@ function openDiningPanel(dayIdx,si,ei,dname,landCtx){
   else if(svc==='lounge') polLine='This lounge takes reservations when available -- check the Disneyland app for openings.';
   else polLine='This is a table-service restaurant -- check the Disneyland app for reservation availability.';
   var picksHtml='';
-  if(dp&&(dp.topPick||dp.veg||dp.kids)){
+  var dpStale=dp?tpcpMenuStaleState(dp.menuAsOf):null;
+  if(dpStale&&dpStale.hidden){
+    picksHtml='<div class="dining-meal-list"><div class="dining-meal-row"><span class="dining-meal-text">Check the Disneyland app for current menu.</span></div></div>';
+  } else if(dp&&(dp.topPick||dp.veg||dp.kids)){
     picksHtml='<div class="dining-meal-list">'
       +(dp.topPick?'<div class="dining-meal-row"><span class="dining-meal-label">Top pick:</span><span class="dining-meal-text">'+vnEsc(dp.topPick)+'</span></div>':'')
       +(dp.veg?'<div class="dining-meal-row"><span class="dining-meal-label">Veg:</span><span class="dining-meal-text">'+vnEsc(dp.veg)+'</span></div>':'')
       +(dp.kids?'<div class="dining-meal-row"><span class="dining-meal-label">Kids:</span><span class="dining-meal-text">'+vnEsc(dp.kids)+'</span></div>':'')
-      +'</div>';
+      +'</div>'
+      +(dpStale?'<div class="dining-menu-asof">Menu details as of '+dpStale.label+'</div>':'');
   }
   panel.innerHTML='<div class="dp-confirmed"><div class="dp-conf-title">'+vnEsc(vname)+'</div>'
     +(dp&&dp.land?'<div class="dp-conf-meta">'+vnEsc(dp.land)+'</div>':'')
@@ -6565,7 +6604,7 @@ function renderSched(){
         +'<div class="ride-time"'+(editMode?' onclick="startInlineEdit(this,'+curDay+','+si+','+ei+',\'t\')"':'')+'>'+e.t+'</div>'
         +'<div class="ride-body">'
         +'<div class="ride-title-row"><span class="ride-name"'+(editMode?' onclick="startInlineEdit(this,'+curDay+','+si+','+ei+',\'h\')"':'')+'>'+fixEncoding(e.h).replace(/^[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\uFE0F\s]*/u,'')+'</span>'+(tbmap[e.type]||'')+wPill+llb+'</div>'
-        +(function(){var _cid=curDay+'-'+si+'-'+ei;var _phInfo=(e.photoLinks&&e.photoLinks.length)?bundledPhotosInfo(e.photoLinks):{html:'',dropped:0};var _photosHtml=_phInfo.html;var _noteTxt=tpcpPhotoNoteForCard(e.n,_phInfo.dropped);if(_phInfo.dropped)tpcpPhotoDupDropNote(_cid);var _ddHtml=diningDetailsHtml(e);var _useCollapse=((e.n&&e.n.length>0)||!!_photosHtml||!!_ddHtml);var _btnLabel=e.type==='tip'?'Strategy &amp; details':e.type==='show'?'Show details':e.type==='snack'?'Snack details':e.type==='photo'?'Photo tips':e.type==='character'?'Meet details':e.type==='break'?'Break details':'Tips &amp; details';if(_useCollapse){return '<button class="ride-tips-btn" onclick="toggleRideNote(\''+_cid+'\')">'+_btnLabel+' &rsaquo;'+'</button><div class="ride-note-wrap" id="note-'+_cid+'" style="display:none">'+(_noteTxt?'<div class="ride-note">'+fixEncoding(_noteTxt)+'</div>':'')+_ddHtml+_photosHtml+'</div>';}else{return _noteTxt?'<div class="ride-note">'+fixEncoding(_noteTxt)+'</div>':'';}})()+(function(){var _t=e.type;if(_t==='ride'||_t==='dining'||_t==='quickservice'||_t==='show'||_t==='character'){return '<div class="card-actions"><button class="dir-btn" onclick="openDirections('+curDay+','+si+','+ei+')"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>Directions</button>'+rerouteBtn+'</div>';}return '';}())+(function(){var _uc2=((e.n&&e.n.length>0)||!!(e.photoLinks&&e.photoLinks.length)||!!diningDetailsHtml(e));return _uc2?'':(e.photoLinks&&e.photoLinks.length?bundledPhotosHtml(e.photoLinks):'');})()+(e.type==='character'&&e.disclaimer?'<div class="ride-note char-disclaimer">Schedules subject to change \u2014 check with a cast member</div>':'')+(e.dining&&e.type!=='dining'&&e.type!=='quickservice'&&e.type!=='snack'?'<div class="dining-meal-list"><div class="dining-meal-row"><svg class="dining-meal-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#D4893A" stroke-width="2.5" stroke-linecap="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg><span class="dining-meal-label">Top pick:</span><span class="dining-meal-text">'+fixEncoding(e.dining.topPick)+'</span></div><div class="dining-meal-row"><svg class="dining-meal-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#4A7A7C" stroke-width="2" stroke-linecap="round"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/></svg><span class="dining-meal-label">Veg:</span><span class="dining-meal-text">'+fixEncoding(e.dining.vegOption)+'</span></div><div class="dining-meal-row"><svg class="dining-meal-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#4A7A7C" stroke-width="2" stroke-linecap="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span class="dining-meal-label">Kids:</span><span class="dining-meal-text">'+fixEncoding(e.dining.kidsOption)+'</span></div></div>':'')+diningRec
+        +(function(){var _cid=curDay+'-'+si+'-'+ei;var _phInfo=(e.photoLinks&&e.photoLinks.length)?bundledPhotosInfo(e.photoLinks):{html:'',dropped:0};var _photosHtml=_phInfo.html;var _noteTxt=tpcpPhotoNoteForCard(e.n,_phInfo.dropped);if(_phInfo.dropped)tpcpPhotoDupDropNote(_cid);var _ddHtml=diningDetailsHtml(e);var _useCollapse=((e.n&&e.n.length>0)||!!_photosHtml||!!_ddHtml);var _btnLabel=e.type==='tip'?'Strategy &amp; details':e.type==='show'?'Show details':e.type==='snack'?'Snack details':e.type==='photo'?'Photo tips':e.type==='character'?'Meet details':e.type==='break'?'Break details':'Tips &amp; details';if(_useCollapse){return '<button class="ride-tips-btn" onclick="toggleRideNote(\''+_cid+'\')">'+_btnLabel+' &rsaquo;'+'</button><div class="ride-note-wrap" id="note-'+_cid+'" style="display:none">'+(_noteTxt?'<div class="ride-note">'+fixEncoding(_noteTxt)+'</div>':'')+_ddHtml+_photosHtml+'</div>';}else{return _noteTxt?'<div class="ride-note">'+fixEncoding(_noteTxt)+'</div>':'';}})()+(function(){var _t=e.type;if(_t==='ride'||_t==='dining'||_t==='quickservice'||_t==='show'||_t==='character'){return '<div class="card-actions"><button class="dir-btn" onclick="openDirections('+curDay+','+si+','+ei+')"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>Directions</button>'+rerouteBtn+'</div>';}return '';}())+(function(){var _uc2=((e.n&&e.n.length>0)||!!(e.photoLinks&&e.photoLinks.length)||!!diningDetailsHtml(e));return _uc2?'':(e.photoLinks&&e.photoLinks.length?bundledPhotosHtml(e.photoLinks):'');})()+(e.type==='character'&&e.disclaimer?'<div class="ride-note char-disclaimer">Schedules subject to change \u2014 check with a cast member</div>':'')+(diningEchoHtml(e))+diningRec
         +reroute
         +'</div></div>';
       if(e.ll&&e.ll.a){ h+=renderLLBanner(e,curDay); }

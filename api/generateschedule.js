@@ -159,6 +159,21 @@ async function buildCacheContext(sectionNames, includeDynamic = false, parkDateI
       results['DINING_INTEL'] = typeof diData.data === 'string'
         ? diData.data
         : JSON.stringify(diData.data || diData);
+      // Stale markers (Claude msg 241): the dining text lines carry no
+      // stale slot, so the structured venues array is the marker
+      // channel. Capture canonicalVenueKey -> asOf for every venue the
+      // cache carries as stale; parseDiningIntelDetails stamps it onto
+      // the card at generation time as menuAsOf.
+      if (diData && Array.isArray(diData.venues)) {
+        const staleMap = {};
+        for (const v of diData.venues) {
+          if (v && v.name && v.stale && v.stale.asOf) {
+            const k = canonicalVenueKey(v.name);
+            if (k && !staleMap[k]) staleMap[k] = v.stale.asOf;
+          }
+        }
+        if (Object.keys(staleMap).length) results['DINING_STALE'] = staleMap;
+      }
     }
   } catch (e) {
     console.error('[cache] dining_intel_dl/dining_intel read error:', e.message);
@@ -862,7 +877,7 @@ console.log('[generateschedule] allUsedDining (cross-day dedup):', JSON.stringif
           // Dining card details (Item 4): the dining intel's verified
           // menu highlights, parsed once per request; applyFills and
           // the deterministic backfill stamp them onto seated cards.
-          const _diningDetails = parseDiningIntelDetails(cacheCtx.DINING_INTEL);
+          const _diningDetails = parseDiningIntelDetails(cacheCtx.DINING_INTEL, cacheCtx.DINING_STALE);
           // Guest-listed ILL rides (Tier 3): days[].illRides names the rides
           // the guest bought Individual Lightning Lane for. Expanded to a
           // group-aware normName key set (a listed ride covers its variant

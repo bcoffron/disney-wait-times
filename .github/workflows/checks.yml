@@ -115,6 +115,8 @@ jobs:
         run: node --test test/roster-layer.test.mjs
       - name: Cache carry-forward + fixed floor suite (msgs 232/234)
         run: node --test test/cache-carry-forward.test.mjs
+      - name: Cache force + stale consumers suite (msg 241)
+        run: node --test test/cache-force-stale.test.mjs
       - name: Salt rotation suite
         run: node --test test/salt-rotation.test.mjs
       - name: Registry guard suite (msg 237)

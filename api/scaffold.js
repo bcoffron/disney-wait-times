@@ -1115,7 +1115,16 @@ export function makeVenueKeyResolver(venues) {
 // the catalog builder's own rule (VEGAN matched before VEG so the shorter
 // tag cannot match inside it). Accepts the raw intel text or the cache's
 // {data: "..."} wrapper. Fail-open: {} on junk input.
-export function parseDiningIntelDetails(intelRaw) {
+//
+// The optional staleByKey map (canonicalVenueKey -> 'YYYY-MM-DD',
+// built by the caller from the dining payload's structured venues
+// array) stamps menuAsOf onto the details of venues the cache itself
+// carries as stale (Claude msg 241): the line format has no stale
+// slot, so the marker channel is the structured array, and the as-of
+// must be captured HERE, at generation time -- the card keeps the
+// date its highlight text was current as of, and the render rule
+// (label under 60 days, hide past it) reads only the stored card.
+export function parseDiningIntelDetails(intelRaw, staleByKey) {
   const out = {};
   if (!intelRaw) return out;
   let text = intelRaw;
@@ -1149,6 +1158,9 @@ export function parseDiningIntelDetails(intelRaw) {
       else if (tg[1] === 'VEGAN' && !d.veganOption) d.veganOption = val;
       else if (tg[1] === 'GF' && !d.gfOption) d.gfOption = val;
     }
+    // menuAsOf rides along only on a real details entry: a stale
+    // venue with no verified highlight has nothing to label or hide.
+    if (Object.keys(d).length && staleByKey && staleByKey[key]) d.menuAsOf = staleByKey[key];
     if (Object.keys(d).length) out[key] = d;
   }
   return out;
@@ -1166,6 +1178,9 @@ export function diningDetailsFor(detailsMap, canonKey) {
   if (!out.topPick && !out.vegOption && !out.kidsOption) return null;
   if (d.veganOption) out.veganOption = d.veganOption;
   if (d.gfOption) out.gfOption = d.gfOption;
+  // The stale as-of is stored ON the card, alongside the highlight
+  // text it dates (Claude msg 241) -- never looked up at render time.
+  if (d.menuAsOf) out.menuAsOf = d.menuAsOf;
   return out;
 }
 

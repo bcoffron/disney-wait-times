@@ -1,6 +1,7 @@
 import { put, list, del } from '@vercel/blob';
 import { canonicalParkTime as normalizeParkHoursTime, parkDayMinutes } from './lib/park-hours.js';
 import { mergeRosterIntoDiningVenues, mergeRosterIntoCatalogVenues, mergeRosterIntoCharacters, rosterNameKey, rosterParkVenues, staleVenueMarker } from './lib/roster.js';
+import { registryReadKeys, tripReadKeys } from './lib/salt-paths.js';
 
 const SOURCE_AUTHORITY = `
 VERIFIED SOURCES -- use in priority order. Last 2 years only.
@@ -662,10 +663,16 @@ async function blobStore(key, cacheData) {
 // {type:'verdict', ts, key, section, via ('fanout'|'section'|'legacy'),
 // outcome ('ok'|'fail'|'empty-output'|'skipped-fresh'), bytes,
 // webSearchRequests, model, error, note, stopReason, blockTypes,
-// attempts, outputTokens, counts, carriedForward, runId, leg, mode,
-// catchUp, commit}. carriedForward names the venues a dining/catalog
-// build carried forward from the last good catalog (Claude msg 232) --
-// the monthly location watch adjudicates that list.
+// attempts, outputTokens, counts, carriedForward, keptLastGoodFrom,
+// agedOut, runId, leg, mode, catchUp, commit}. carriedForward names the
+// venues a dining/catalog build carried forward from the last good
+// catalog (Claude msg 232) -- the monthly location watch adjudicates
+// that list. keptLastGoodFrom ('YYYY-MM-DD') is set on a FORCED build
+// the guards rejected: the stored payload was not touched, and this is
+// the build date of the last good payload that remains live (Claude
+// msg 241). agedOut lists venues the carry-forward dropped for age
+// ({name, asOf, trips}) -- trips names the stored plans still placing
+// the venue, from the stored-plan scan run at age-out (msg 241).
 // The diagnostic fields (stopReason/blockTypes/attempts/maxUsesExceeded/
 // outputTokens) attach from the most recent model call (lastCallDiag)
 // to 'fail'/'empty-output' entries, so an unusable model response is
@@ -677,6 +684,7 @@ const CACHE_BUILD_MODEL = 'claude-sonnet-5-5';
 let lastCallUsage = null; // usage of the most recent callClaude() call
 let lastCallDiag = null; // {stopReason, blockTypes, attempts} of the most recent model call (any builder)
 let lastCatalogCarriedForward = []; // venue names the most recent buildCatalogVenues carried forward (read by the CATALOG verdict)
+let lastCatalogAgedOut = []; // agedOut entries ({name, asOf, trips}) from the most recent buildCatalogVenues (read by the CATALOG verdict)
 
 // The active invocation's run context, created by beginRun() as the
 // handler's first act. Builders invoked outside the handler (unit tests,
@@ -804,7 +812,14 @@ async function recordCacheVerdict(entry) {
       maxUsesExceeded: (diag && typeof diag.maxUsesExceeded === 'number') ? diag.maxUsesExceeded : null,
       outputTokens: (typeof entry.outputTokens === 'number') ? entry.outputTokens : ((diag && typeof diag.outputTokens === 'number') ? diag.outputTokens : null),
       counts: (entry.counts && typeof entry.counts === 'object') ? entry.counts : null,
-      carriedForward: Array.isArray(entry.carriedForward) ? entry.carriedForward.map(String).slice(0, 50) : null
+      carriedForward: Array.isArray(entry.carriedForward) ? entry.carriedForward.map(String).slice(0, 50) : null,
+      keptLastGoodFrom: (typeof entry.keptLastGoodFrom === 'string' && entry.keptLastGoodFrom) ? entry.keptLastGoodFrom : null,
+      agedOut: Array.isArray(entry.agedOut) ? entry.agedOut.slice(0, 50).map((a) => ({
+        name: String((a && a.name) || ''),
+        asOf: (a && a.asOf) || null,
+        trips: (a && Array.isArray(a.trips)) ? a.trips.map(String).slice(0, 100) : [],
+        ...((a && a.scanFailed) ? { scanFailed: true } : {}),
+      })) : null
     };
     const kind = entry.kind || (entry.section ? 'section-' + entry.section : (entry.key ? 'section-' + entry.key : 'verdict'));
     await writeVerdictRecord(run, kind, full);
@@ -1195,6 +1210,112 @@ function ymdOf(v) {
   return isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
 }
 
+// ---- Stale age-out + kept-last-good helpers (Claude msg 241) ----
+// ONE 60-day clock, shared by the carry-forward age-out here and the
+// dining-card highlight label/hide rule (the client carries its own
+// copy of the constant): a venue's data is "stale" from the date it was
+// last successfully resolved (its stale marker's asOf, which re-carries
+// preserve), and at 60 days unconfirmed it stops being offered.
+const STALE_AGE_LIMIT_DAYS = 60;
+// Whole days between an as-of 'YYYY-MM-DD' and today (UTC calendar
+// days, so the boundary is identical whenever the build runs). An
+// unparseable as-of counts as fresh (0): age-out must never fire on a
+// date nobody can read.
+function staleAgeDays(asOf) {
+  const t = Date.parse(String(asOf || '') + 'T00:00:00Z');
+  if (isNaN(t)) return 0;
+  const now = new Date();
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return Math.floor((today - t) / 86400000);
+}
+function isStaleAgedOut(asOf) {
+  return staleAgeDays(asOf) >= STALE_AGE_LIMIT_DAYS;
+}
+
+// The build date of the last good stored payload for a legacy key (its
+// own _meta.built_at when the payload carries one, else its ts, else
+// the blob's upload time), or null when nothing is stored / readable.
+// Read when a forced build is rejected, so the caller can be told
+// exactly which build remains live (msg 241: "say what happened").
+async function lastGoodBuildDate(key) {
+  try {
+    const { blobs } = await list({ prefix: 'twize/' + key + '.json' });
+    if (!blobs || !blobs.length) return null;
+    const blob = blobs.sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt))[0];
+    const raw = await (await fetch(blob.downloadUrl || blob.url)).json();
+    return ymdOf(raw && raw._meta && raw._meta.built_at) || ymdOf(raw && raw.ts) || ymdOf(blob.uploadedAt) || null;
+  } catch (e) { return null; }
+}
+
+// Stored-plan scan (the msg 238 pattern, reused at age-out): the codes
+// of stored trips whose saved plans place this venue on a dining-ish
+// card. READ-ONLY -- stored plans are never mutated here; the result
+// is reported in the build's verdict record so a human can adjudicate,
+// exactly like a roster suspension. Matching mirrors the closure
+// scan's: the card's structured venue field, or its heading naming the
+// venue. Best-effort per trip: an unreadable trip is skipped, never
+// fatal to the build.
+async function scanStoredPlansForVenue(venueName) {
+  const target = String(venueName || '').trim().toLowerCase();
+  if (!target) return [];
+  let registry = null;
+  for (const key of registryReadKeys()) {
+    try {
+      const { blobs } = await list({ prefix: key });
+      if (blobs && blobs.length) {
+        const raw = await (await fetch(blobs[0].downloadUrl || blobs[0].url)).json();
+        if (raw && typeof raw === 'object') { registry = raw; break; }
+      }
+    } catch (e) { /* try the next read key */ }
+  }
+  if (!registry) return [];
+  const codes = [];
+  for (const code of Object.keys(registry)) {
+    const entry = registry[code];
+    const tripId = (entry && entry.tripId) || code;
+    let trip = null;
+    for (const key of tripReadKeys(tripId)) {
+      try {
+        const { blobs } = await list({ prefix: key });
+        if (blobs && blobs.length) {
+          trip = await (await fetch(blobs[0].downloadUrl || blobs[0].url)).json();
+          if (trip) break;
+        }
+      } catch (e) { /* try the next read key */ }
+    }
+    if (!trip) continue;
+    const cfg = trip.tripConfig || {};
+    const sched = cfg.schedule || trip.schedule || {};
+    const days = Array.isArray(sched.days) ? sched.days : [];
+    let hit = false;
+    for (const day of days) {
+      const items = (day && Array.isArray(day.items)) ? day.items : [];
+      for (const it of items) {
+        if (!it) continue;
+        const type = String(it.type || '');
+        if (type !== 'dining' && type !== 'quickservice' && type !== 'snack') continue;
+        const v = String(it.venue || '').trim().toLowerCase();
+        const h = String(it.h || '').trim().toLowerCase();
+        if ((v && v === target) || (h && (h === target || h.indexOf(target) !== -1))) { hit = true; break; }
+      }
+      if (hit) break;
+    }
+    if (hit) codes.push(code);
+  }
+  return codes.sort();
+}
+// One agedOut verdict entry for a venue: its name, its as-of, and the
+// stored-plan scan result. A scan failure is recorded as such -- the
+// venue still ages out; only the trip list is missing.
+async function agedOutEntry(venueName, asOf) {
+  try {
+    return { name: venueName, asOf, trips: await scanStoredPlansForVenue(venueName) };
+  } catch (e) {
+    console.log('[cron-cache] stored-plan scan failed for ' + venueName + ': ' + e.message);
+    return { name: venueName, asOf, trips: [], scanFailed: true };
+  }
+}
+
 // The last good stored CATALOG section for a sectioned key (venues + the
 // date that catalog was built), or null when none exists. Read by
 // buildCatalogVenues' carry-forward; the blob still holds the pre-build
@@ -1215,6 +1336,7 @@ async function readStoredCatalogVenues(cacheKey) {
 
 async function buildCatalogVenues(cacheKey) {
   lastCatalogCarriedForward = [];
+  lastCatalogAgedOut = [];
   // Read dining_intel_dl blob
   let diningData = null;
   try {
@@ -1342,12 +1464,21 @@ async function buildCatalogVenues(cacheKey) {
       const have = new Set(finalVenues.map(v => rosterNameKey(v && v.name)));
       const rosterKeys = new Set(rosterParkVenues().map(r => rosterNameKey(r.name)));
       const carried = [];
+      const aged = [];
       for (const old of prev.venues) {
         if (!old || !old.name) continue;
         const k = rosterNameKey(old.name);
         if (have.has(k) || rosterKeys.has(k)) continue;
         const nameLc = String(old.name).toLowerCase();
         if (DINING_RETIRED_NAMES.some(r => nameLc.indexOf(r) !== -1)) continue;
+        // Age-out (Claude msg 241; same 60-day clock and same rule as
+        // the dining build): a venue last confirmed 60+ days ago is
+        // not carried into the new catalog -- it leaves the offered
+        // set until a harvest lists it again. Roster-owned venues
+        // never reach this check, so they never age out. The
+        // stored-plan scan result rides the CATALOG verdict.
+        const effAsOf = (old.stale && old.stale.asOf) || prev.asOf;
+        if (isStaleAgedOut(effAsOf)) { aged.push(await agedOutEntry(old.name, effAsOf)); continue; }
         const v = Object.assign({}, old);
         if (!(v.stale && v.stale.asOf)) v.stale = staleVenueMarker(prev.asOf, 'carry-forward');
         finalVenues.push(v);
@@ -1357,6 +1488,10 @@ async function buildCatalogVenues(cacheKey) {
       if (carried.length) {
         lastCatalogCarriedForward = carried;
         console.log('[CATALOG] buildCatalogVenues: carried forward ' + carried.length + ' venues missing from the new source, marked stale: ' + carried.join(', '));
+      }
+      if (aged.length) {
+        lastCatalogAgedOut = aged;
+        console.log('[CATALOG] buildCatalogVenues: aged out ' + aged.length + ' venues unconfirmed for ' + STALE_AGE_LIMIT_DAYS + '+ days: ' + aged.map(a => a.name).join(', '));
       }
     }
   } catch (e) { console.log('[CATALOG] buildCatalogVenues: carry-forward skipped (' + e.message + ')'); }
@@ -1605,7 +1740,7 @@ async function buildSingleSection(cacheKey, sectionName, apiKey, opts) {
     // Do NOT touch the blob here -- per-section read-modify-write against the
     // CDN-cached blob URL is racy and a stale read silently drops
     // previously-written sections and their section_meta.
-    await recordCacheVerdict({ key: cacheKey, section: sectionName, via: 'fanout', outcome: sectionDataIsEmpty(sectionData) ? 'empty-output' : 'ok', bytes: JSON.stringify(sectionData).length, webSearchRequests: lastCallSearches(), outputTokens: (lastCallUsage && typeof lastCallUsage.output_tokens === 'number') ? lastCallUsage.output_tokens : null, counts: _counts, carriedForward: sectionName === 'CATALOG' ? lastCatalogCarriedForward : null });
+    await recordCacheVerdict({ key: cacheKey, section: sectionName, via: 'fanout', outcome: sectionDataIsEmpty(sectionData) ? 'empty-output' : 'ok', bytes: JSON.stringify(sectionData).length, webSearchRequests: lastCallSearches(), outputTokens: (lastCallUsage && typeof lastCallUsage.output_tokens === 'number') ? lastCallUsage.output_tokens : null, counts: _counts, carriedForward: sectionName === 'CATALOG' ? lastCatalogCarriedForward : null, agedOut: sectionName === 'CATALOG' ? lastCatalogAgedOut : null });
     return { section: sectionName, length: text.length, sectionData, sample: _sample, counts: _counts };
   }
 
@@ -1659,7 +1794,7 @@ async function buildSingleSection(cacheKey, sectionName, apiKey, opts) {
 
   await blobStore(cacheKey, cacheData);
 
-  await recordCacheVerdict({ key: cacheKey, section: sectionName, via: 'section', outcome: sectionDataIsEmpty(sectionData) ? 'empty-output' : 'ok', bytes: JSON.stringify(sectionData).length, webSearchRequests: lastCallSearches(), carriedForward: sectionName === 'CATALOG' ? lastCatalogCarriedForward : null });
+  await recordCacheVerdict({ key: cacheKey, section: sectionName, via: 'section', outcome: sectionDataIsEmpty(sectionData) ? 'empty-output' : 'ok', bytes: JSON.stringify(sectionData).length, webSearchRequests: lastCallSearches(), carriedForward: sectionName === 'CATALOG' ? lastCatalogCarriedForward : null, agedOut: sectionName === 'CATALOG' ? lastCatalogAgedOut : null });
   return {
     section:sectionName,
     length:text.length,
@@ -1742,9 +1877,10 @@ async function buildDiningDL(key, apiKey) {
   // decision, not by model omission). Retired/renamed venues pass through
   // filterDiningVenues and are never resurrected. Best-effort: a failed
   // read of the last good blob carries nothing and never blocks the
-  // build. (A force=1 run deletes the stored blob before building, so it
-  // carries nothing -- the scheduled path is the guard's home.)
+  // build. (Since the msg 241 fix, a force=1 run no longer deletes the
+  // stored blob before building, so forced runs carry forward too.)
   const carriedForward = [];
+  const agedOut = [];
   try {
     const prev = await readStoredDiningVenues(key);
     if (prev && prev.venues.length) {
@@ -1754,6 +1890,19 @@ async function buildDiningDL(key, apiKey) {
         if (!old || !old.name) continue;
         const k = rosterNameKey(old.name);
         if (have.has(k) || rosterKeys.has(k)) continue;
+        // Age-out (Claude msg 241): a venue whose data was last
+        // confirmed 60+ days ago is NOT carried -- it leaves the
+        // offered set until a harvest lists it again (a re-harvest
+        // returns it fresh and unmarked, by the harvest path above).
+        // The age is measured from the venue's own marker as-of when
+        // it has one (re-carries preserve the original date), else
+        // from the last good build's date. Roster-owned venues never
+        // reach this check (skipped above), so they never age out.
+        // The stored-plan scan names the saved plans still placing
+        // the venue in the verdict record -- flag only; stored plans
+        // are never mutated.
+        const effAsOf = (old.stale && old.stale.asOf) || prev.asOf;
+        if (isStaleAgedOut(effAsOf)) { agedOut.push(await agedOutEntry(old.name, effAsOf)); continue; }
         const v = Object.assign({}, old);
         if (!(v.stale && v.stale.asOf)) v.stale = staleVenueMarker(prev.asOf, 'carry-forward');
         venues.push(v);
@@ -1761,6 +1910,7 @@ async function buildDiningDL(key, apiKey) {
         carriedForward.push(old.name);
       }
       if (carriedForward.length) console.log('[cache] dining_intel_dl: carried forward ' + carriedForward.length + ' venues missing from the harvest, marked stale: ' + carriedForward.join(', '));
+      if (agedOut.length) console.log('[cache] dining_intel_dl: aged out ' + agedOut.length + ' venues unconfirmed for ' + STALE_AGE_LIMIT_DAYS + '+ days: ' + agedOut.map(a => a.name).join(', '));
     }
   } catch (e) { console.log('[cache] dining_intel_dl: carry-forward skipped (' + e.message + ')'); }
   const dataStr = venues.map(function(v){
@@ -1783,8 +1933,8 @@ async function buildDiningDL(key, apiKey) {
   const blob = await put('twize/'+key+'.json', JSON.stringify(diningPayload), {
     access:'public', addRandomSuffix:false, contentType:'application/json', allowOverwrite:true
   });
-  await recordCacheVerdict({ key, via: 'legacy', outcome: 'ok', bytes: JSON.stringify(diningPayload).length, webSearchRequests: lastCallSearches(), note: 'venues=' + venues.length, carriedForward });
-  return { key, length: dataStr.length, venues: venues.length, carriedForward: carriedForward.length, stripped: rawVenues.length - harvestedVenues.length };
+  await recordCacheVerdict({ key, via: 'legacy', outcome: 'ok', bytes: JSON.stringify(diningPayload).length, webSearchRequests: lastCallSearches(), note: 'venues=' + venues.length, carriedForward, agedOut });
+  return { key, length: dataStr.length, venues: venues.length, carriedForward: carriedForward.length, agedOut: agedOut.length, stripped: rawVenues.length - harvestedVenues.length };
 }
 
 async function buildLegacy(key, apiKey) {
@@ -2411,18 +2561,36 @@ export default async function handler(req, res) {
     if(!VALID_KEYS.includes(k)){errors.push({key:k,error:'Invalid key'});continue;}
     if(!LEGACY_PROMPTS[k]){errors.push({key:k,error:'No prompt for key'});continue;}
     if(!force && await isFresh(k)){results.push({key:k,skipped:true});await recordCacheVerdict({key:k, via:'legacy', outcome:'skipped-fresh'});continue;}
-    if(force) {
-      try {
-        const {blobs} = await list({prefix:'twize/'+k+'.json'});
-        if(blobs&&blobs.length) await del(blobs.map(b=>b.url));
-      } catch(e){}
-    }
+    // FORCE SEMANTICS (Claude msg 241): force=1 skips ONLY the
+    // freshness gate above (plus the run cap -- the documented
+    // manual-rebuild override). Every build guard still applies, and
+    // the stored payload is NEVER deleted or cleared ahead of the
+    // build: the builders validate before they write, so a
+    // guard-rejected forced build leaves the last good payload
+    // exactly as it was -- same bytes, same uploadedAt, no put to the
+    // stored key -- and it remains the fallback and the carry-forward
+    // reference. (The pre-241 handler deleted the stored blob here on
+    // every forced run, for every legacy key: a rejected rebuild -- a
+    // shrunken dining harvest, a truncated events reply, a
+    // wrong-shaped hours map -- destroyed the last good payload it
+    // was supposed to keep.)
     try {
       const blobUrl = await buildLegacy(k, apiKey);
       results.push({key:k, length:blobUrl.length||0});
     } catch(e) {
-      await recordCacheVerdict({key:k, via:'legacy', outcome:'fail', error:e.message});
-      errors.push({key:k, error:e.message});
+      if (force) {
+        // Say what happened (msg 241): whoever pressed Run is told
+        // plainly that the build was rejected and which build remains
+        // live, and the verdict record carries the same fact for the
+        // watchdog.
+        const keptFrom = await lastGoodBuildDate(k);
+        const keptMsg = keptFrom ? ('rejected; kept the last good build from ' + keptFrom) : 'rejected; no earlier build was stored';
+        await recordCacheVerdict({key:k, via:'legacy', outcome:'fail', error:e.message, keptLastGoodFrom: keptFrom, note: keptMsg});
+        errors.push({key:k, error:e.message, keptLastGoodFrom: keptFrom, message: keptMsg});
+      } else {
+        await recordCacheVerdict({key:k, via:'legacy', outcome:'fail', error:e.message});
+        errors.push({key:k, error:e.message});
+      }
     }
     if(legacyKeys.indexOf(k) < legacyKeys.length-1) {
       console.log('Waiting 65s before next cache build...');

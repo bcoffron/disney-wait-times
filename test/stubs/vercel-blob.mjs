@@ -1,9 +1,15 @@
 // In-memory stub for @vercel/blob, used only by the tests.
 // State lives on globalThis so the test file can seed blobs and inspect
-// del() calls: globalThis.__blobState = { blobs: Map, delCalls: [] }.
+// del() and put() calls: globalThis.__blobState = { blobs: Map,
+// delCalls: [], putCalls: [] }. putCalls records every put's pathname
+// (Claude msg 241: "pin 'no write happened'" -- a rejected build must
+// show ZERO puts to the stored key, not merely unchanged bytes, since
+// a rewrite with identical bytes still bumps uploadedAt). Suites that
+// reset __blobState without putCalls are tolerated: put() initializes
+// the array lazily.
 function state() {
   if (!globalThis.__blobState) {
-    globalThis.__blobState = { blobs: new Map(), delCalls: [] };
+    globalThis.__blobState = { blobs: new Map(), delCalls: [], putCalls: [] };
   }
   return globalThis.__blobState;
 }
@@ -17,6 +23,8 @@ export async function list({ prefix } = {}) {
 
 export async function put(pathname, body) {
   const st = state();
+  if (!Array.isArray(st.putCalls)) st.putCalls = [];
+  st.putCalls.push(pathname);
   const url = 'https://blob.test/' + pathname;
   // Retain the body (item34): handlers like cron-cache read back what they
   // wrote (verdict record, freshness checks) through fetch(downloadUrl), so
