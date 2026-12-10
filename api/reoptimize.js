@@ -843,6 +843,24 @@ systemPrompt += '\n\nRESTROOM BREAK RULE:';
                             if (_src && _src[f] !== undefined) e[f] = _src[f];
                             else delete e[f];
                       }
+                      // ---- DINING DETAILS RESTORE (Claude msg 241):
+                      // the card's verified menu highlights (e.dining,
+                      // including the stale marker's menuAsOf that the
+                      // client's label/hide rule reads) come from the
+                      // matching INPUT item, never from the model's
+                      // returned entry -- the same sourcing rule as
+                      // the anchor stamps above. The prompt already
+                      // forbids modifying dining card content; this
+                      // makes the highlights' (and their as-of label's)
+                      // survival deterministic instead of dependent on
+                      // the model echoing the object whole. A matched
+                      // input card without highlights removes the
+                      // model's: menu details the plan of record does
+                      // not carry are not reoptimize's to invent.
+                      if (_src) {
+                            if (_src.dining && typeof _src.dining === 'object') e.dining = _src.dining;
+                            else delete e.dining;
+                      }
               }));
               // ---- CHANGE DETECTION: tell the client whether anything actually moved, so it can show an
               // honest result. The bug being fixed: the result sheet always said "N items reordered / Tap

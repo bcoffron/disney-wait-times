@@ -153,6 +153,7 @@ function makeWorld(opts = {}) {
     renderLLSequenceBlock: () => '',
     fixEncoding: (s) => (s == null ? '' : String(s)),
     diningDetailsHtml: () => '',
+    diningEchoHtml: () => '',
     tpcpPhotoNoteForCard: () => '',
     attachDiningListeners: () => {},
     updateWaitPillVisibility: () => {},
