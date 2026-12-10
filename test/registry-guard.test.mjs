@@ -16,6 +16,13 @@
 // msg 239: the bare pre-salt tier is retired, so there is no second
 // tier to fall through to -- the guard's real cases on one tier are
 // missing versus unreadable.)
+// MISSING gets one more distinction (Dec 10, 2026, Claude msg 241):
+// missing-with-no-trips is a brand-new store and first creation
+// proceeds; missing-WITH-trips means the registry was deleted under a
+// live store, and recreating it from one caller's entries would
+// strand every other trip (its code stops resolving) -- the write
+// refuses, exactly like UNREADABLE, before anything writes. A failed
+// trips inventory on that path refuses too (fail closed).
 //
 // Run with Node's built-in runner (no new dependencies):
 //   node --test test/registry-guard.test.mjs
@@ -304,4 +311,52 @@ test('init_registry never merges from the bare path: a bare-only registry is inv
   await handler(getReq('KEEPA'), res2);
   assert.equal(res2.statusCode, 404);
   assert.equal(res2.payload.valid, false);
+});
+
+// ------------------------------------------------- (d) missing anomaly
+const tripKeyB = (tripId) => 'twize/' + SALT_B + '/trip_' + tripId + '.json';
+const tripsPrefixB = 'twize/' + SALT_B + '/trip_';
+
+test('a MISSING registry with trip blobs present is an anomaly: init_registry refuses and writes nothing', async () => {
+  freshTable();
+  // The store is live (a trip blob exists) but the registry blob is
+  // gone -- it was deleted, not never-created. Recreating it from this
+  // one caller's entries would strand the existing trip.
+  seed(tripKeyB('t-orphan'), { tripConfig: { tripName: 'Orphaned trip' } });
+  const before = stored(tripKeyB('t-orphan'));
+  const res = mockRes();
+  await handler(putReq({ action: 'init_registry', entries: { NEWCODE: adminEntry('t-new') } }), res);
+  assert.equal(res.statusCode, 400);
+  assert.match(res.payload.error, /registry/i);
+  assert.equal(globalThis.__guardRegistryPutAttempts, 0, 'no registry put attempted');
+  assert.equal(stored(regKeyB), null, 'no fresh registry created over a live store');
+  assert.equal(stored(tripKeyB('t-orphan')), before, 'trip blob untouched');
+  assert.equal(globalThis.__guardBlobTable.size, 1, 'zero writes of any kind');
+});
+
+test('a MISSING registry with no trip blobs still creates: other namespaces do not block first creation', async () => {
+  freshTable();
+  // A brand-new store may legitimately hold non-trip objects (the
+  // shared notes record, an onboarding draft) before its first code
+  // is registered. Only TRIP blobs make a missing registry anomalous.
+  seed('twize/' + SALT_B + '/vipnotes.json', { notes: [] });
+  seed('twize/' + SALT_B + '/onboarding-drafts/DRAFT1.json', { version: 1 });
+  const res = mockRes();
+  await handler(putReq({ action: 'init_registry', entries: { FIRST1: adminEntry('t-first') } }), res);
+  assert.equal(res.statusCode, 200);
+  const final = storedJson(regKeyB);
+  assert.ok(final.FIRST1, 'registry created at the salted key with the new entry');
+  assert.ok(final['FIRST1-G'], 'guest pair minted in the same write');
+});
+
+test('a failed trips inventory on the MISSING path refuses too (fail closed)', async () => {
+  freshTable();
+  seed(tripKeyB('t-orphan'), { tripConfig: { tripName: 'Orphaned trip' } });
+  globalThis.__guardListFaultPrefix = tripsPrefixB;
+  const res = mockRes();
+  await handler(putReq({ action: 'init_registry', entries: { NEWCODE: adminEntry('t-new') } }), res);
+  assert.equal(res.statusCode, 400);
+  assert.match(res.payload.error, /registry/i);
+  assert.equal(globalThis.__guardRegistryPutAttempts, 0);
+  assert.equal(stored(regKeyB), null, 'no fresh registry created when the inventory could not run');
 });
