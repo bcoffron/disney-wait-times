@@ -1,7 +1,8 @@
 import { put, list, del } from '@vercel/blob';
 import { canonicalParkTime as normalizeParkHoursTime, parkDayMinutes } from './lib/park-hours.js';
 import { mergeRosterIntoDiningVenues, mergeRosterIntoCatalogVenues, mergeRosterIntoCharacters, rosterNameKey, rosterParkVenues, staleVenueMarker } from './lib/roster.js';
-import { registryReadKeys, tripReadKeys } from './lib/salt-paths.js';
+import { registryReadKeys, registrySnapshotWriteKey, tripReadKeys } from './lib/salt-paths.js';
+import { readRegistryState, RegistryUnreadableError } from './lib/registry.js';
 
 const SOURCE_AUTHORITY = `
 VERIFIED SOURCES -- use in priority order. Last 2 years only.
@@ -2349,11 +2350,64 @@ export async function buildAllSections(cacheKey, apiKey, opts) {
 // is recorded with mode:'sweep' / catchUp:true -- a catch-up is never
 // counted as a clean primary run. The sweep also owns verdict-store
 // retention: date folders older than VERDICT_RETENTION_DAYS under the
-// verdict prefix (and nothing outside it) are deleted here.
+// verdict prefix (and nothing outside it) are deleted here, and it
+// takes the registry recovery snapshot (see below).
+// ---- Registry recovery snapshot (Dec 10, 2026, Claude msg 243) ----
+// PR #186 made a MISSING registry refuse recreation while trip blobs
+// exist; this snapshot is the recovery source that refusal assumes.
+// Every sweep reads the registry through the guarded read path
+// (api/lib/registry.js): FOUND -> its exact stored bytes are written
+// to the snapshot key (a sibling of the registry key), overwriting
+// the previous snapshot -- a single latest copy, no history. MISSING
+// or UNREADABLE -> NO snapshot is written (an absence is never
+// snapshotted) and the anomaly lands in the sweep's failures, so the
+// summary record closes as a failure and the watchdog surfaces it. A
+// failed snapshot WRITE is recorded in the summary only: loud in the
+// record, never fatal to the sweep.
+//
+// RESTORE (operator, if the registry is ever lost): copy the snapshot
+// blob's content back to the registry key -- one copy, byte for
+// byte -- then verify a known trip code resolves (GET
+// /api/trip?code=<code> returns valid). The snapshot is at most one
+// sweep old; a code registered after it must be re-registered.
+async function snapshotRegistryForRecovery(summary) {
+  let state;
+  try {
+    state = await readRegistryState();
+  } catch (e) {
+    const unreadable = e instanceof RegistryUnreadableError;
+    summary.registrySnapshot = {
+      status: unreadable ? 'unreadable' : 'error',
+      error: String((e && e.message) || e).slice(0, 300),
+    };
+    if (unreadable) summary.failures.push({ key: 'registry_snapshot', error: summary.registrySnapshot.error });
+    return;
+  }
+  if (!state.found) {
+    summary.registrySnapshot = { status: 'missing' };
+    summary.failures.push({ key: 'registry_snapshot', error: 'trip registry missing at sweep time; no snapshot written' });
+    return;
+  }
+  try {
+    await put(registrySnapshotWriteKey(), state.text, {
+      access: 'public', addRandomSuffix: false, contentType: 'application/json', allowOverwrite: true,
+    });
+    summary.registrySnapshot = { status: 'written', codes: Object.keys(state.data).length, bytes: state.text.length };
+  } catch (e) {
+    summary.registrySnapshot = { status: 'write-failed', error: String((e && e.message) || e).slice(0, 300) };
+  }
+}
+
 async function runSweep(apiKey) {
   const t0 = Date.now();
   const TIME_BUDGET_MS = 240000;
   const summary = { retentionDeleted: 0, fanout: {}, legacy: {}, skippedInFlight: [], deferred: [], failures: [] };
+
+  // 0) Registry recovery snapshot: the registry as this sweep found
+  //    it, before any other work (nothing in the sweep mutates the
+  //    registry, so the ordering costs nothing and the snapshot is
+  //    taken even if the rest of the sweep consumes its time budget).
+  await snapshotRegistryForRecovery(summary);
 
   // 1) Retention: delete verdict records whose date folder is older than
   //    the retention window. "Last success per section" is taken from
@@ -2417,6 +2471,7 @@ async function runSweep(apiKey) {
   await writeVerdictRecord(run, 'sweep-summary', {
     type: 'sweep-summary', ts: new Date().toISOString(), runId: run.runId, leg: run.leg,
     mode: 'sweep', catchUp: true, outcome: summary.failures.length ? 'fail' : 'ok',
+    registrySnapshot: summary.registrySnapshot || null,
     retentionDeleted: summary.retentionDeleted, fanout: summary.fanout, legacy: summary.legacy,
     skippedInFlight: summary.skippedInFlight, deferred: summary.deferred, failures: summary.failures,
   });

@@ -25,6 +25,11 @@ export async function put(pathname, body) {
   const st = state();
   if (!Array.isArray(st.putCalls)) st.putCalls = [];
   st.putCalls.push(pathname);
+  // Fault hook (registry-snapshot suite): a test may arm a per-pathname
+  // put failure via __blobState.putFaults = Map<pathname, Error>. The
+  // call is recorded above, then the armed error is thrown and nothing
+  // is stored. Suites that never set putFaults are unaffected.
+  if (st.putFaults && st.putFaults.has(pathname)) throw st.putFaults.get(pathname);
   const url = 'https://blob.test/' + pathname;
   // Retain the body (item34): handlers like cron-cache read back what they
   // wrote (verdict record, freshness checks) through fetch(downloadUrl), so

@@ -156,6 +156,7 @@ test('lib: no salt configured -> read-key construction throws (fail closed)', as
   delete process.env.BLOB_PATH_SALT;
   const lib = await import('../api/lib/salt-paths.js?case=none');
   assert.throws(() => lib.registryReadKeys(), /BLOB_PATH_SALT/);
+  assert.throws(() => lib.registrySnapshotReadKeys(), /BLOB_PATH_SALT/);
   assert.throws(() => lib.tripReadKeys('abc'), /BLOB_PATH_SALT/);
   assert.throws(() => lib.draftReadPrefixes(), /BLOB_PATH_SALT/);
   assert.throws(() => lib.notesReadKeys(), /BLOB_PATH_SALT/);
@@ -166,6 +167,7 @@ test('lib: no salt configured -> write-key construction throws (fail closed)', a
   delete process.env.BLOB_PATH_SALT;
   const lib = await import('../api/lib/salt-paths.js?case=none-write');
   assert.throws(() => lib.registryWriteKey(), /BLOB_PATH_SALT/);
+  assert.throws(() => lib.registrySnapshotWriteKey(), /BLOB_PATH_SALT/);
   assert.throws(() => lib.tripWriteKey('abc'), /BLOB_PATH_SALT/);
   assert.throws(() => lib.draftWritePrefix(), /BLOB_PATH_SALT/);
   assert.throws(() => lib.draftWriteKey('CODE1'), /BLOB_PATH_SALT/);
@@ -178,6 +180,10 @@ test('lib: current salt set -> read keys are [salted] only, write salted', async
   const lib = await import('../api/lib/salt-paths.js?case=cur');
   assert.deepEqual(lib.registryReadKeys(), [curKey('trip_registry.json')]);
   assert.equal(lib.registryWriteKey(), curKey('trip_registry.json'));
+  // The registry snapshot is a sibling of the registry itself: same
+  // salted segment, its own name (registry recovery snapshot, msg 243).
+  assert.deepEqual(lib.registrySnapshotReadKeys(), [curKey('trip_registry.snapshot.json')]);
+  assert.equal(lib.registrySnapshotWriteKey(), curKey('trip_registry.snapshot.json'));
   assert.deepEqual(lib.tripReadKeys('abc'), [curKey('trip_abc.json')]);
   assert.equal(lib.tripWriteKey('abc'), curKey('trip_abc.json'));
   assert.deepEqual(lib.draftReadPrefixes(), [curKey('onboarding-drafts') + '/']);
