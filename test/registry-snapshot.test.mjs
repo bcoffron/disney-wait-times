@@ -100,9 +100,7 @@
 // still present, other work completed; (l) the listing fault hits
 // retention too, so its pruneError now posts the 'prune-failed'
 // entry alongside 'family-list-error' (both faults post; neither is
-// deduped behind the other). The legacy undated key's delete failure
-// keeps its own summary field (legacySnapshotError) and does not
-// post -- it is neither the write fault nor the pruneError path.
+// deduped behind the other).
 //
 // The @vercel/blob import is redirected to the in-memory stub via
 // test/stub-hooks.mjs; Anthropic is stubbed at the fetch layer, like
@@ -407,25 +405,6 @@ test('(f) eight generations prune to the newest 7', async () => {
   assert.equal(rawBody(datedKey(daysAgoYmd(7))), null, 'the oldest generation was pruned');
   assert.ok(globalThis.__blobState.delCalls.includes('https://blob.test/' + datedKey(daysAgoYmd(7))), 'prune deleted the oldest by URL');
   assert.equal(res.body.sweep.registrySnapshot.generationsPruned, 1);
-});
-
-test('(g) the legacy undated snapshot key is removed once a dated generation exists', async () => {
-  reset([]);
-  seedFreshWorld({});
-  seed(SNAP_KEY, 'legacy undated snapshot bytes');
-  seed(REG_KEY, REGISTRY_TEXT);
-  const res = mockRes();
-  await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
-  // This world is the migration moment -- legacy key present, no
-  // dated prior -- so the no-prior alert fires and closes the run as
-  // a failure (msg 257: it alerts every time); the legacy removal
-  // below is unaffected.
-  assert.equal(res.statusCode, 500, JSON.stringify(res.body));
-  assert.ok(res.body.sweep.failures.some((f) => f.key === 'registry_snapshot' && f.outcome === 'no-prior-generation'), 'the no-prior alert fired in the migration-moment world');
-  assert.equal(rawBody(DATED_KEY), REGISTRY_TEXT, 'the dated generation was written');
-  assert.equal(rawBody(SNAP_KEY), null, 'the legacy key no longer lingers as a stale restore candidate');
-  assert.ok(globalThis.__blobState.delCalls.includes('https://blob.test/' + SNAP_KEY), 'legacy key deleted by URL');
-  assert.equal(res.body.sweep.registrySnapshot.legacySnapshotRemoved, true);
 });
 
 test('(h) a code-count DROP records the anomaly with both counts -- and the snapshot still writes', async () => {

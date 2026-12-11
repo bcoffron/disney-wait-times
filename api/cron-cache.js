@@ -2,7 +2,7 @@ import { put, list, del } from '@vercel/blob';
 import * as blobSdk from '@vercel/blob';
 import { canonicalParkTime as normalizeParkHoursTime, parkDayMinutes } from './lib/park-hours.js';
 import { mergeRosterIntoDiningVenues, mergeRosterIntoCatalogVenues, mergeRosterIntoCharacters, rosterNameKey, rosterParkVenues, staleVenueMarker } from './lib/roster.js';
-import { registryReadKeys, registrySnapshotReadKeys, registrySnapshotFamilyPrefix, registrySnapshotWriteKeyForDate, tripReadKeys } from './lib/salt-paths.js';
+import { registryReadKeys, registrySnapshotFamilyPrefix, registrySnapshotWriteKeyForDate, tripReadKeys } from './lib/salt-paths.js';
 import { readRegistryState, RegistryUnreadableError } from './lib/registry.js';
 
 const SOURCE_AUTHORITY = `
@@ -2365,9 +2365,10 @@ export async function buildAllSections(cacheKey, apiKey, opts) {
 // overwritten file (the #188 design): a single snapshot is a thin
 // recovery source, and if one generation captured an already-damaged
 // registry the operator needs an older one to fall back to. The
-// sweep keeps the newest 7 generations and, once a dated generation
-// has been written, deletes the legacy undated key (#188) -- it must
-// not linger as a stale restore candidate.
+// sweep keeps the newest 7 generations. (The #188 undated key and
+// the branch that deleted it were removed Dec 11, 2026: a
+// pathnames-only listing confirmed the undated key never existed
+// in production, and nothing writes it.)
 //
 // Before writing, the sweep compares the registry's code count with
 // the count in the newest PRIOR dated generation. A DROP is recorded
@@ -2419,10 +2420,7 @@ export async function buildAllSections(cacheKey, apiKey, opts) {
 // best-effort and recorded nowhere) and also posts an entry with
 // outcome 'prune-failed': if deletes fail, the family grows past
 // seven and deleted codes stay past the Privacy Policy week.
-// pruneError stays in the summary alongside the entry. The legacy
-// undated key's delete failure keeps its own summary field
-// (legacySnapshotError) and does not post -- it is neither the
-// write fault nor the pruneError path.
+// pruneError stays in the summary alongside the entry.
 //
 // MISSING or UNREADABLE -> NO snapshot of any kind is written (an
 // absence is never snapshotted) and the anomaly lands in the sweep's
@@ -2442,21 +2440,18 @@ const SNAPSHOT_GENERATIONS_KEPT = 7;
 const DATED_SNAPSHOT_NAME_RE = /trip_registry\.snapshot\.(\d{4}-\d{2}-\d{2})\.json$/;
 
 // One listing of the snapshot family, classified by name: the dated
-// generations (ascending by date) and the legacy undated blob, if
-// present. The family prefix also matches the undated key's name, so
-// classification is by exact pattern, never by prefix alone.
+// generations, ascending by date. (The family prefix would also
+// match the #188 undated key's name; it never existed in production
+// and nothing writes it, so non-dated names are simply ignored.)
 async function listSnapshotFamily() {
   const { blobs } = await list({ prefix: registrySnapshotFamilyPrefix() });
-  const legacyKey = registrySnapshotReadKeys()[0];
   const dated = [];
-  let legacy = null;
   for (const b of blobs || []) {
     const m = DATED_SNAPSHOT_NAME_RE.exec(b.pathname);
     if (m) dated.push({ date: m[1], pathname: b.pathname, url: b.downloadUrl || b.url });
-    else if (b.pathname === legacyKey) legacy = { pathname: b.pathname, url: b.downloadUrl || b.url };
   }
   dated.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-  return { dated, legacy };
+  return { dated };
 }
 
 async function snapshotRegistryForRecovery(summary) {
@@ -2585,9 +2580,8 @@ async function snapshotRegistryForRecovery(summary) {
   summary.registrySnapshot = record;
 
   // Family retention, only after a successful write: keep the newest
-  // SNAPSHOT_GENERATIONS_KEPT dated generations, and remove the
-  // legacy undated key so it cannot linger as a stale restore
-  // candidate. Prune problems are recorded in the summary (pruneError)
+  // SNAPSHOT_GENERATIONS_KEPT dated generations. Prune problems are
+  // recorded in the summary (pruneError)
   // and alert in the failures array below, never fatal -- the new
   // generation is already safe.
   try {
@@ -2604,14 +2598,6 @@ async function snapshotRegistryForRecovery(summary) {
       }
     }
     if (pruned) record.generationsPruned = pruned;
-    if (family.legacy) {
-      try {
-        await del(family.legacy.url);
-        record.legacySnapshotRemoved = true;
-      } catch (e) {
-        record.legacySnapshotError = String((e && e.message) || e).slice(0, 300);
-      }
-    }
   } catch (e) {
     record.pruneError = String((e && e.message) || e).slice(0, 300);
   }
