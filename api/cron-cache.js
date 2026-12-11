@@ -2377,6 +2377,14 @@ export async function buildAllSections(cacheKey, apiKey, opts) {
 // work, because a privacy deletion legitimately removes entries.
 // Both counts are recorded either way; an unparseable prior
 // generation is recorded in the summary and the sweep proceeds.
+// The comparison's outcome is recorded explicitly on every such run
+// as record.comparison -- 'no-prior-generation' (the first
+// generation, or a sweep that found no prior), 'no-drop', 'drop',
+// or 'prior-unparseable', with the prior generation's date and both
+// counts -- so the absence of a prior generation is never
+// indistinguishable in the record from a comparison that found no
+// drop (Dec 11, 2026: the first real sweep record carried no
+// comparison field at all, which is exactly the silence this closes).
 //
 // MISSING or UNREADABLE -> NO snapshot of any kind is written (an
 // absence is never snapshotted) and the anomaly lands in the sweep's
@@ -2445,7 +2453,15 @@ async function snapshotRegistryForRecovery(summary) {
     const family = await listSnapshotFamily();
     const priors = family.dated.filter((d) => d.date < today);
     const prior = priors.length ? priors[priors.length - 1] : null;
-    if (prior) {
+    if (!prior) {
+      // The comparison ran and found nothing to compare against.
+      // Recorded as its own outcome (Claude msg 255 follow-up): if
+      // "no prior generation" were indistinguishable in the record
+      // from "compared, no drop," a sweep that silently never finds
+      // the previous generation would look healthy every day and
+      // the drop alert below could never fire.
+      record.comparison = { outcome: 'no-prior-generation', priorDate: null, priorCodes: null, codes };
+    } else {
       record.priorDate = prior.date;
       try {
         const resp = await fetch(prior.url);
@@ -2455,6 +2471,10 @@ async function snapshotRegistryForRecovery(summary) {
           throw new Error('prior snapshot content is not a JSON object');
         }
         record.priorCodes = Object.keys(priorData).length;
+        record.comparison = {
+          outcome: codes < record.priorCodes ? 'drop' : 'no-drop',
+          priorDate: prior.date, priorCodes: record.priorCodes, codes,
+        };
         if (codes < record.priorCodes) {
           record.codeDrop = { priorCodes: record.priorCodes, codes };
           summary.failures.push({
@@ -2466,6 +2486,7 @@ async function snapshotRegistryForRecovery(summary) {
       } catch (e) {
         record.priorSnapshot = 'unparseable';
         record.priorSnapshotError = String((e && e.message) || e).slice(0, 300);
+        record.comparison = { outcome: 'prior-unparseable', priorDate: prior.date, priorCodes: null, codes };
       }
     }
   } catch (e) {
