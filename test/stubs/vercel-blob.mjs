@@ -34,6 +34,12 @@ function state() {
 
 export async function list({ prefix } = {}) {
   const st = state();
+  // Fault hook (registry-snapshot suite): a test may arm a per-prefix
+  // list failure via __blobState.listFaults = Map<prefix, Error>. The
+  // armed error is thrown when list() is called with exactly that
+  // prefix; other prefixes are unaffected. Suites that never set
+  // listFaults are unaffected.
+  if (st.listFaults && prefix !== undefined && st.listFaults.has(prefix)) throw st.listFaults.get(prefix);
   const all = Array.from(st.blobs.values());
   const blobs = prefix ? all.filter(function (b) { return b.pathname.startsWith(prefix); }) : all;
   return { blobs };

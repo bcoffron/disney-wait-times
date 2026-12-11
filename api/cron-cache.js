@@ -2386,6 +2386,24 @@ export async function buildAllSections(cacheKey, apiKey, opts) {
 // drop (Dec 11, 2026: the first real sweep record carried no
 // comparison field at all, which is exactly the silence this closes).
 //
+// The three can't-compare outcomes alert in the failures array as
+// well (Claude msg 257): the comparison object fixed the conflation
+// in the record, but 'no-prior-generation', 'prior-unparseable' and
+// the family-listing failure originally left the failures array --
+// where the watchdog alerts from -- empty, the same as a compared
+// no-drop. Each now posts a registry_snapshot entry carrying an
+// outcome field naming the case ('family-list-error' for the listing
+// failure, which keeps familyListError as its own summary field and
+// still sets no comparison object). Alert only, exactly like the
+// drop: the write and the rest of the sweep proceed. The no-prior
+// case alerts EVERY time: a missing prior was legitimate exactly
+// once (the family's first generation, Dec 11, 2026); any later
+// no-prior means the family is gone or the listing is silently empty
+// (including the first sweep after a future salt rotation that
+// failed to carry the family), and the code cannot tell the two
+// apart -- that ambiguity is what the alert is for. 'no-drop' stays
+// silent: the alert channel must not become noise.
+//
 // MISSING or UNREADABLE -> NO snapshot of any kind is written (an
 // absence is never snapshotted) and the anomaly lands in the sweep's
 // failures, so the summary record closes as a failure and the
@@ -2461,6 +2479,15 @@ async function snapshotRegistryForRecovery(summary) {
       // the previous generation would look healthy every day and
       // the drop alert below could never fire.
       record.comparison = { outcome: 'no-prior-generation', priorDate: null, priorCodes: null, codes };
+      // Alert in the failures array too (msg 257): a no-prior run
+      // must not look like a compared no-drop where the watchdog
+      // alerts from. Every time, no first-generation exemption --
+      // see the header note.
+      summary.failures.push({
+        key: 'registry_snapshot',
+        outcome: 'no-prior-generation',
+        error: 'registry snapshot comparison found no prior generation to compare against (alert only; snapshot still written)',
+      });
     } else {
       record.priorDate = prior.date;
       try {
@@ -2487,10 +2514,29 @@ async function snapshotRegistryForRecovery(summary) {
         record.priorSnapshot = 'unparseable';
         record.priorSnapshotError = String((e && e.message) || e).slice(0, 300);
         record.comparison = { outcome: 'prior-unparseable', priorDate: prior.date, priorCodes: null, codes };
+        // Alert in the failures array too (msg 257): an unparseable
+        // prior means the comparison could not run, which must not
+        // look like a compared no-drop where the watchdog alerts from.
+        summary.failures.push({
+          key: 'registry_snapshot',
+          outcome: 'prior-unparseable',
+          error: 'prior registry snapshot ' + prior.date + ' could not be parsed for the code-count comparison (alert only; snapshot still written)',
+        });
       }
     }
   } catch (e) {
     record.familyListError = String((e && e.message) || e).slice(0, 300);
+    // Alert in the failures array too (msg 257), alongside the
+    // familyListError field above: a listing failure means the
+    // comparison could not run, which must not look like a compared
+    // no-drop where the watchdog alerts from. No comparison object is
+    // set in this case (#193), so the entry's outcome field is the
+    // case's only name.
+    summary.failures.push({
+      key: 'registry_snapshot',
+      outcome: 'family-list-error',
+      error: 'registry snapshot family could not be listed for the code-count comparison: ' + record.familyListError + ' (alert only; snapshot still written)',
+    });
   }
 
   try {
