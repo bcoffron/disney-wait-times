@@ -37,6 +37,21 @@
 //       restore from the newest dated generation by the documented
 //       steps -> the codes resolve through the guarded read.
 //
+// Comparison state (Dec 11, 2026, Claude msg 255 follow-up): the
+// summary's registrySnapshot entry also carries an explicit
+// `comparison` object on every run that reaches the comparison, so
+// "no prior generation existed" is never indistinguishable in the
+// record from "compared, no drop" -- a sweep that silently never
+// finds the previous generation would otherwise look healthy every
+// day and the drop alert could never fire. Outcomes:
+// 'no-prior-generation' (priorDate/priorCodes null), 'no-drop',
+// 'drop', 'prior-unparseable'. The pins: (a) first generation ->
+// 'no-prior-generation' with null prior fields; (e)/(i) a compared
+// run -> 'no-drop' with priorDate, priorCodes and codes all present
+// and correct; (h) the drop case -> 'drop' with both counts (the
+// failures-entry pin stays); (k) an unparseable prior generation ->
+// 'prior-unparseable' (and the #190 summary note stays alongside).
+//
 // The @vercel/blob import is redirected to the in-memory stub via
 // test/stub-hooks.mjs; Anthropic is stubbed at the fetch layer, like
 // the other cron-cache suites.
@@ -199,9 +214,17 @@ test('(a) sweep snapshots a FOUND registry byte-for-byte at the salted DATED sna
   assert.equal(res.body.sweep.registrySnapshot.status, 'written');
   assert.equal(res.body.sweep.registrySnapshot.codes, 2);
   assert.equal(res.body.sweep.registrySnapshot.date, TODAY);
+  // First generation ever: the comparison ran and found nothing to
+  // compare against -- recorded explicitly, never silently absent.
+  assert.deepEqual(res.body.sweep.registrySnapshot.comparison, {
+    outcome: 'no-prior-generation', priorDate: null, priorCodes: null, codes: 2,
+  });
   const summary = allRecords().find((r) => r.kind === 'sweep-summary');
   assert.ok(summary, 'sweep-summary record written');
   assert.equal(summary.rec.registrySnapshot.status, 'written');
+  assert.deepEqual(summary.rec.registrySnapshot.comparison, {
+    outcome: 'no-prior-generation', priorDate: null, priorCodes: null, codes: 2,
+  });
   assert.equal(summary.rec.outcome, 'ok');
 });
 
@@ -281,6 +304,9 @@ test('(e) two generations on different dates coexist, each with its own day\'s c
   assert.deepEqual(datedKeysPresent(), [datedKey(daysAgoYmd(1)), DATED_KEY].sort());
   assert.equal(res.body.sweep.registrySnapshot.priorCodes, 1, 'the prior generation was compared');
   assert.equal(res.body.sweep.registrySnapshot.codeDrop, undefined, 'growth is not an anomaly');
+  assert.deepEqual(res.body.sweep.registrySnapshot.comparison, {
+    outcome: 'no-drop', priorDate: daysAgoYmd(1), priorCodes: 1, codes: 2,
+  }, 'the comparison state names the prior generation and both counts');
 });
 
 test('(f) eight generations prune to the newest 7', async () => {
@@ -327,6 +353,9 @@ test('(h) a code-count DROP records the anomaly with both counts -- and the snap
   assert.equal(res.body.sweep.registrySnapshot.priorCodes, 3);
   assert.equal(res.body.sweep.registrySnapshot.codes, 2);
   assert.deepEqual(res.body.sweep.registrySnapshot.codeDrop, { priorCodes: 3, codes: 2 });
+  assert.deepEqual(res.body.sweep.registrySnapshot.comparison, {
+    outcome: 'drop', priorDate: daysAgoYmd(1), priorCodes: 3, codes: 2,
+  }, 'the comparison state names the drop with both counts');
   // ...the anomaly travels the watchdog channel (the failures list,
   // exactly like MISSING/UNREADABLE)...
   assert.ok(res.body.sweep.failures.some((f) => f.key === 'registry_snapshot' && /dropped/.test(f.error || '') && /3/.test(f.error) && /2/.test(f.error)), 'failure entry names the drop with both counts');
@@ -337,6 +366,9 @@ test('(h) a code-count DROP records the anomaly with both counts -- and the snap
   assert.ok(summary, 'sweep-summary record written');
   assert.equal(summary.rec.registrySnapshot.priorCodes, 3);
   assert.deepEqual(summary.rec.registrySnapshot.codeDrop, { priorCodes: 3, codes: 2 });
+  assert.deepEqual(summary.rec.registrySnapshot.comparison, {
+    outcome: 'drop', priorDate: daysAgoYmd(1), priorCodes: 3, codes: 2,
+  });
 });
 
 test('(i) equal or increased code counts record both counts and no anomaly', async () => {
@@ -351,6 +383,9 @@ test('(i) equal or increased code counts record both counts and no anomaly', asy
   assert.equal(res.body.sweep.registrySnapshot.priorCodes, 2);
   assert.equal(res.body.sweep.registrySnapshot.codes, 2);
   assert.equal(res.body.sweep.registrySnapshot.codeDrop, undefined);
+  assert.deepEqual(res.body.sweep.registrySnapshot.comparison, {
+    outcome: 'no-drop', priorDate: daysAgoYmd(1), priorCodes: 2, codes: 2,
+  }, 'an equal count is a compared no-drop, not an absent comparison');
   assert.deepEqual(res.body.sweep.failures, [], 'an equal count is not an anomaly');
   // Increased: the registry grew.
   reset([]);
@@ -395,4 +430,34 @@ test('(j) RESTORE PROOF: sweep, lose the registry, restore from the newest dated
   assert.deepEqual(restored.data, JSON.parse(REGISTRY_TEXT));
   assert.equal(restored.data.SNAP01.tripId, 'snap-trip-1');
   assert.equal(restored.data['SNAP01-G'].leaderCode, 'SNAP01');
+});
+
+test('(k) an UNPARSEABLE prior generation records comparison outcome prior-unparseable -- and the snapshot still writes', async () => {
+  reset([]);
+  seedFreshWorld({});
+  // Yesterday's generation exists but its content is not JSON: the
+  // comparison has a prior, cannot count it, and must say so in its
+  // own state -- never as silence, never as a drop.
+  seed(datedKey(daysAgoYmd(1)), '{not json');
+  seed(REG_KEY, REGISTRY_TEXT);
+  const res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(rawBody(DATED_KEY), REGISTRY_TEXT, 'the snapshot writes despite the unparseable prior');
+  assert.equal(res.body.sweep.registrySnapshot.status, 'written');
+  assert.deepEqual(res.body.sweep.registrySnapshot.comparison, {
+    outcome: 'prior-unparseable', priorDate: daysAgoYmd(1), priorCodes: null, codes: 2,
+  });
+  // The #190 summary note stays alongside the comparison object --
+  // the comparison is its explicit home, not a replacement that
+  // loses the underlying error.
+  assert.equal(res.body.sweep.registrySnapshot.priorSnapshot, 'unparseable');
+  assert.ok(res.body.sweep.registrySnapshot.priorSnapshotError, 'the parse error is still recorded');
+  assert.equal(res.body.sweep.registrySnapshot.codeDrop, undefined, 'an unparseable prior is not a drop');
+  assert.deepEqual(res.body.sweep.failures, [], 'an unparseable prior is summary-only, not a sweep failure');
+  const summary = allRecords().find((r) => r.kind === 'sweep-summary');
+  assert.ok(summary, 'sweep-summary record written');
+  assert.deepEqual(summary.rec.registrySnapshot.comparison, {
+    outcome: 'prior-unparseable', priorDate: daysAgoYmd(1), priorCodes: null, codes: 2,
+  });
 });
