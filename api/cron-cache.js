@@ -2404,11 +2404,30 @@ export async function buildAllSections(cacheKey, apiKey, opts) {
 // apart -- that ambiguity is what the alert is for. 'no-drop' stays
 // silent: the alert channel must not become noise.
 //
+// The write and prune faults alert the same way (Claude msg 259):
+// a failed snapshot WRITE stayed summary-only after #194, which is
+// the most important silence on this path -- one failed write means
+// that day has no backup, and repeated failures mean the generations
+// stop tracking the registry while every run still reports ok. It
+// now also posts a registry_snapshot failures entry with outcome
+// 'write-failed'; the summary's status/error recording is unchanged
+// and the rest of the sweep still completes (the write failure
+// returns before retention, so no prune entry can co-post behind
+// it). A PRUNE fault -- the retention listing throws, or a
+// generation delete fails -- is recorded in the summary as
+// pruneError (a failed generation delete was previously swallowed
+// best-effort and recorded nowhere) and also posts an entry with
+// outcome 'prune-failed': if deletes fail, the family grows past
+// seven and deleted codes stay past the Privacy Policy week.
+// pruneError stays in the summary alongside the entry. The legacy
+// undated key's delete failure keeps its own summary field
+// (legacySnapshotError) and does not post -- it is neither the
+// write fault nor the pruneError path.
+//
 // MISSING or UNREADABLE -> NO snapshot of any kind is written (an
 // absence is never snapshotted) and the anomaly lands in the sweep's
 // failures, so the summary record closes as a failure and the
-// watchdog surfaces it. A failed snapshot WRITE is recorded in the
-// summary only: loud in the record, never fatal to the sweep.
+// watchdog surfaces it.
 //
 // RESTORE (operator, if the registry is ever lost): copy the NEWEST
 // dated snapshot's content back to the registry key -- one copy, byte
@@ -2548,6 +2567,18 @@ async function snapshotRegistryForRecovery(summary) {
   } catch (e) {
     record.status = 'write-failed';
     record.error = String((e && e.message) || e).slice(0, 300);
+    // Alert in the failures array too (msg 259): a failed write
+    // stayed summary-only, so a run with no backup for that day --
+    // or, repeated, generations drifting ever further from the
+    // registry -- still reported ok where the watchdog alerts from.
+    // The summary recording above is unchanged; the rest of the
+    // sweep still completes, and retention is not reached (this
+    // return), so no prune entry can co-post behind this one.
+    summary.failures.push({
+      key: 'registry_snapshot',
+      outcome: 'write-failed',
+      error: 'registry snapshot write failed: ' + record.error + ' (alert only; no snapshot written for this run, the rest of the sweep still completed)',
+    });
     summary.registrySnapshot = record;
     return;
   }
@@ -2556,14 +2587,21 @@ async function snapshotRegistryForRecovery(summary) {
   // Family retention, only after a successful write: keep the newest
   // SNAPSHOT_GENERATIONS_KEPT dated generations, and remove the
   // legacy undated key so it cannot linger as a stale restore
-  // candidate. Prune/removal problems are recorded in the summary,
-  // never fatal -- the new generation is already safe.
+  // candidate. Prune problems are recorded in the summary (pruneError)
+  // and alert in the failures array below, never fatal -- the new
+  // generation is already safe.
   try {
     const family = await listSnapshotFamily();
     const excess = family.dated.slice(0, Math.max(0, family.dated.length - SNAPSHOT_GENERATIONS_KEPT));
     let pruned = 0;
     for (const d of excess) {
-      try { await del(d.url); pruned++; } catch (e) { /* best-effort, like verdict retention */ }
+      try { await del(d.url); pruned++; } catch (e) {
+        // A failed generation delete is a prune fault, not a
+        // best-effort shrug (msg 259): the family stays over the cap
+        // and deleted codes stay past the week, so the first failure
+        // is recorded as pruneError and alerts below.
+        if (!record.pruneError) record.pruneError = String((e && e.message) || e).slice(0, 300);
+      }
     }
     if (pruned) record.generationsPruned = pruned;
     if (family.legacy) {
@@ -2576,6 +2614,19 @@ async function snapshotRegistryForRecovery(summary) {
     }
   } catch (e) {
     record.pruneError = String((e && e.message) || e).slice(0, 300);
+  }
+  if (record.pruneError) {
+    // Alert in the failures array too (msg 259), alongside the
+    // pruneError field above: a retention fault -- the family
+    // listing for retention threw, or a generation delete failed --
+    // left the failures array empty while the family grew past
+    // seven or deleted codes stayed past the week. Alert only: the
+    // new generation is already safe and the sweep proceeds.
+    summary.failures.push({
+      key: 'registry_snapshot',
+      outcome: 'prune-failed',
+      error: 'registry snapshot retention failed: ' + record.pruneError + ' (alert only; the new generation was still written)',
+    });
   }
 }
 
