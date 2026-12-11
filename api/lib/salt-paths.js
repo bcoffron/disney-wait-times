@@ -59,14 +59,7 @@ export function registryWriteKey() {
 // The daily sweep writes one generation per run day from the guarded
 // read (see api/lib/registry.js and runSweep in api/cron-cache.js) and
 // keeps the newest 7; restoring is one copy of the newest generation's
-// content back to registryWriteKey(). The undated key below is the
-// original #188 snapshot: nothing writes it anymore, and its read key
-// survives only so the sweep can locate the legacy blob and delete
-// it -- a stale single snapshot must not linger as a restore
-// candidate.
-export function registrySnapshotReadKeys() {
-  return readKeys('trip_registry.snapshot.json');
-}
+// content back to registryWriteKey().
 
 const SNAPSHOT_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 export function registrySnapshotWriteKeyForDate(ymd) {
