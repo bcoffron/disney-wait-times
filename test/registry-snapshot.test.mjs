@@ -52,6 +52,30 @@
 // failures-entry pin stays); (k) an unparseable prior generation ->
 // 'prior-unparseable' (and the #190 summary note stays alongside).
 //
+// Comparison alerts (Dec 11, 2026, Claude msg 257 follow-up): the
+// comparison object fixed the conflation in the summary record, but
+// the three can't-compare paths still left the failures array --
+// where the watchdog alerts from -- empty, the same as a compared
+// no-drop. Each can't-compare case now ALSO posts a registry_snapshot
+// entry to the failures array, carrying an `outcome` field naming the
+// case ('no-prior-generation', 'prior-unparseable',
+// 'family-list-error'), exactly like the drop entry: alert only (the
+// snapshot still writes, the sweep's work still completes), and the
+// run closes as a failure so the watchdog surfaces it. The no-prior
+// case alerts EVERY time: a missing prior was legitimate exactly once
+// (the family's first generation, Dec 11, 2026); any later no-prior
+// means the family is gone or the listing is silently empty, and the
+// code cannot tell a legitimate first generation from a vanished
+// family -- that ambiguity is what the alert is for. The clean cases
+// stay silent: 'no-drop' posts NO failures entry (case (i)), and the
+// drop entry is byte-for-byte the one it has always posted (case
+// (h)). The pins: (a) no-prior -> failures entry naming
+// 'no-prior-generation', snapshot written; (k) unparseable prior ->
+// failures entry naming 'prior-unparseable', snapshot written; (l)
+// family listing throws -> failures entry naming 'family-list-error',
+// familyListError still in the summary, no comparison object, and the
+// snapshot still writes (the listing fault never reached the write).
+//
 // The @vercel/blob import is redirected to the in-memory stub via
 // test/stub-hooks.mjs; Anthropic is stubbed at the fetch layer, like
 // the other cron-cache suites.
@@ -105,7 +129,7 @@ globalThis.fetch = async function (url, opts) {
 };
 
 function reset(script) {
-  globalThis.__blobState = { blobs: new Map(), delCalls: [], putCalls: [], putFaults: new Map() };
+  globalThis.__blobState = { blobs: new Map(), delCalls: [], putCalls: [], putFaults: new Map(), listFaults: new Map() };
   anthropicScript = (script || []).slice();
   anthropicRequests = [];
 }
@@ -206,7 +230,10 @@ test('(a) sweep snapshots a FOUND registry byte-for-byte at the salted DATED sna
   seed(REG_KEY, REGISTRY_TEXT);
   const res = mockRes();
   await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
-  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  // The no-prior alert (below) closes the run as a failure, exactly
+  // like the drop and MISSING entries do -- the snapshot itself
+  // written fine and every other sweep step completed.
+  assert.equal(res.statusCode, 500, JSON.stringify(res.body));
   assert.equal(anthropicRequests.length, 0, 'an all-fresh world builds nothing');
   assert.equal(rawBody(DATED_KEY), REGISTRY_TEXT, 'dated snapshot content equals the registry content exactly');
   assert.equal(rawBody(SNAP_KEY), null, 'the legacy undated key is never written');
@@ -219,13 +246,22 @@ test('(a) sweep snapshots a FOUND registry byte-for-byte at the salted DATED sna
   assert.deepEqual(res.body.sweep.registrySnapshot.comparison, {
     outcome: 'no-prior-generation', priorDate: null, priorCodes: null, codes: 2,
   });
+  // ...and the can't-compare case ALSO alerts where the watchdog
+  // looks: a registry_snapshot entry in the failures array naming the
+  // case. A missing prior was legitimate exactly once (the family's
+  // first generation); the code cannot tell that from a vanished
+  // family, so it alerts every time.
+  const noPrior = res.body.sweep.failures.filter((f) => f.key === 'registry_snapshot');
+  assert.equal(noPrior.length, 1, 'exactly one snapshot failures entry');
+  assert.equal(noPrior[0].outcome, 'no-prior-generation', 'the entry names the case');
   const summary = allRecords().find((r) => r.kind === 'sweep-summary');
   assert.ok(summary, 'sweep-summary record written');
   assert.equal(summary.rec.registrySnapshot.status, 'written');
   assert.deepEqual(summary.rec.registrySnapshot.comparison, {
     outcome: 'no-prior-generation', priorDate: null, priorCodes: null, codes: 2,
   });
-  assert.equal(summary.rec.outcome, 'ok');
+  assert.ok(summary.rec.failures.some((f) => f.key === 'registry_snapshot' && f.outcome === 'no-prior-generation'), 'the stored record carries the alert too');
+  assert.equal(summary.rec.outcome, 'fail');
 });
 
 test('(b) sweep with a MISSING registry writes no snapshot and records the anomaly', async () => {
@@ -271,6 +307,11 @@ test('(c) sweep with an UNREADABLE registry writes no snapshot and records the a
 test('(d) a failed snapshot write is recorded but the sweep completes its other work', async () => {
   reset([textResp('2027-01-01 | DCA | Stub Event | 9:00 PM\n2027-01-02 | DL | Second Stub Event | fireworks at 9:30 PM, weather permitting')]);
   seedFreshWorld({ eventsStale: true, oldVerdict: true });
+  // A prior generation is seeded so the comparison is a clean
+  // no-drop: this case isolates the WRITE failure, which is the one
+  // snapshot fault that stays summary-only (the can't-compare alerts
+  // are pinned by (a)/(k)/(l)).
+  seed(datedKey(daysAgoYmd(1)), REGISTRY_TEXT_1CODE);
   seed(REG_KEY, REGISTRY_TEXT);
   globalThis.__blobState.putFaults.set(DATED_KEY, new Error('snapshot put boom'));
   const res = mockRes();
@@ -279,6 +320,9 @@ test('(d) a failed snapshot write is recorded but the sweep completes its other 
   assert.equal(rawBody(DATED_KEY), null, 'the failed write stored nothing');
   assert.equal(res.body.sweep.registrySnapshot.status, 'write-failed');
   assert.match(res.body.sweep.registrySnapshot.error, /snapshot put boom/);
+  assert.deepEqual(res.body.sweep.registrySnapshot.comparison, {
+    outcome: 'no-drop', priorDate: daysAgoYmd(1), priorCodes: 1, codes: 2,
+  }, 'the comparison ran clean before the write failed');
   assert.deepEqual(res.body.sweep.failures, [], 'a snapshot write failure is not a sweep failure');
   // The sweep's other work completed around the failure: retention ran
   // and the stale legacy key was healed.
@@ -331,7 +375,12 @@ test('(g) the legacy undated snapshot key is removed once a dated generation exi
   seed(REG_KEY, REGISTRY_TEXT);
   const res = mockRes();
   await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
-  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  // This world is the migration moment -- legacy key present, no
+  // dated prior -- so the no-prior alert fires and closes the run as
+  // a failure (msg 257: it alerts every time); the legacy removal
+  // below is unaffected.
+  assert.equal(res.statusCode, 500, JSON.stringify(res.body));
+  assert.ok(res.body.sweep.failures.some((f) => f.key === 'registry_snapshot' && f.outcome === 'no-prior-generation'), 'the no-prior alert fired in the migration-moment world');
   assert.equal(rawBody(DATED_KEY), REGISTRY_TEXT, 'the dated generation was written');
   assert.equal(rawBody(SNAP_KEY), null, 'the legacy key no longer lingers as a stale restore candidate');
   assert.ok(globalThis.__blobState.delCalls.includes('https://blob.test/' + SNAP_KEY), 'legacy key deleted by URL');
@@ -359,6 +408,12 @@ test('(h) a code-count DROP records the anomaly with both counts -- and the snap
   // ...the anomaly travels the watchdog channel (the failures list,
   // exactly like MISSING/UNREADABLE)...
   assert.ok(res.body.sweep.failures.some((f) => f.key === 'registry_snapshot' && /dropped/.test(f.error || '') && /3/.test(f.error) && /2/.test(f.error)), 'failure entry names the drop with both counts');
+  // The drop entry is exactly the entry it has always posted -- the
+  // can't-compare alerts added nothing to it (no outcome field).
+  assert.deepEqual(res.body.sweep.failures.filter((f) => f.key === 'registry_snapshot'), [{
+    key: 'registry_snapshot',
+    error: 'registry code count dropped: 3 -> 2 since snapshot ' + daysAgoYmd(1) + ' (alert only; snapshot still written)',
+  }], 'the drop entry is unchanged, byte for byte');
   assert.equal(res.statusCode, 500, JSON.stringify(res.body));
   // ...and the rest of the sweep still completed its work.
   assert.equal(res.body.sweep.retentionDeleted, 1);
@@ -442,7 +497,9 @@ test('(k) an UNPARSEABLE prior generation records comparison outcome prior-unpar
   seed(REG_KEY, REGISTRY_TEXT);
   const res = mockRes();
   await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
-  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  // The can't-compare alert closes the run as a failure, exactly like
+  // the drop entry does -- the snapshot itself written fine.
+  assert.equal(res.statusCode, 500, JSON.stringify(res.body));
   assert.equal(rawBody(DATED_KEY), REGISTRY_TEXT, 'the snapshot writes despite the unparseable prior');
   assert.equal(res.body.sweep.registrySnapshot.status, 'written');
   assert.deepEqual(res.body.sweep.registrySnapshot.comparison, {
@@ -454,10 +511,53 @@ test('(k) an UNPARSEABLE prior generation records comparison outcome prior-unpar
   assert.equal(res.body.sweep.registrySnapshot.priorSnapshot, 'unparseable');
   assert.ok(res.body.sweep.registrySnapshot.priorSnapshotError, 'the parse error is still recorded');
   assert.equal(res.body.sweep.registrySnapshot.codeDrop, undefined, 'an unparseable prior is not a drop');
-  assert.deepEqual(res.body.sweep.failures, [], 'an unparseable prior is summary-only, not a sweep failure');
+  // The can't-compare case also alerts in the failures array, naming
+  // itself -- an unparseable prior left it empty before, the same as
+  // a compared no-drop, which is the conflation this closes.
+  const unp = res.body.sweep.failures.filter((f) => f.key === 'registry_snapshot');
+  assert.equal(unp.length, 1, 'exactly one snapshot failures entry');
+  assert.equal(unp[0].outcome, 'prior-unparseable', 'the entry names the case');
   const summary = allRecords().find((r) => r.kind === 'sweep-summary');
   assert.ok(summary, 'sweep-summary record written');
   assert.deepEqual(summary.rec.registrySnapshot.comparison, {
     outcome: 'prior-unparseable', priorDate: daysAgoYmd(1), priorCodes: null, codes: 2,
   });
+  assert.ok(summary.rec.failures.some((f) => f.key === 'registry_snapshot' && f.outcome === 'prior-unparseable'), 'the stored record carries the alert too');
+  assert.equal(summary.rec.outcome, 'fail');
+});
+
+test('(l) a FAILED family listing alerts as family-list-error -- familyListError kept, no comparison object, snapshot still writes', async () => {
+  reset([]);
+  seedFreshWorld({});
+  seed(REG_KEY, REGISTRY_TEXT);
+  // The snapshot-family listing throws (armed on the stub for exactly
+  // the family prefix; the guarded registry read lists the registry
+  // key's own prefix and is unaffected).
+  globalThis.__blobState.listFaults.set('twize/' + SALT + '/trip_registry.snapshot.', new Error('family list boom'));
+  const res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
+  // The can't-compare alert closes the run as a failure, exactly like
+  // the drop entry does -- the snapshot itself written fine.
+  assert.equal(res.statusCode, 500, JSON.stringify(res.body));
+  // The listing fault never reached the write: today's generation is
+  // stored, byte for byte.
+  assert.equal(rawBody(DATED_KEY), REGISTRY_TEXT, 'the snapshot writes despite the failed family listing');
+  assert.equal(res.body.sweep.registrySnapshot.status, 'written');
+  // familyListError stays in the summary as its own field...
+  assert.match(res.body.sweep.registrySnapshot.familyListError, /family list boom/);
+  // ...no comparison object is set when the listing throws (#193)...
+  assert.equal(res.body.sweep.registrySnapshot.comparison, undefined, 'no comparison object when the listing throws');
+  // ...and the failures array gains the alert naming the case,
+  // alongside the summary field (before, it stayed empty here too).
+  const fle = res.body.sweep.failures.filter((f) => f.key === 'registry_snapshot');
+  assert.equal(fle.length, 1, 'exactly one snapshot failures entry');
+  assert.equal(fle[0].outcome, 'family-list-error', 'the entry names the case');
+  // Retention lists the family too; its fault is recorded separately
+  // in the summary, as before.
+  assert.match(res.body.sweep.registrySnapshot.pruneError, /family list boom/);
+  const summary = allRecords().find((r) => r.kind === 'sweep-summary');
+  assert.ok(summary, 'sweep-summary record written');
+  assert.match(summary.rec.registrySnapshot.familyListError, /family list boom/);
+  assert.ok(summary.rec.failures.some((f) => f.key === 'registry_snapshot' && f.outcome === 'family-list-error'), 'the stored record carries the alert too');
+  assert.equal(summary.rec.outcome, 'fail');
 });
