@@ -156,7 +156,6 @@ test('lib: no salt configured -> read-key construction throws (fail closed)', as
   delete process.env.BLOB_PATH_SALT;
   const lib = await import('../api/lib/salt-paths.js?case=none');
   assert.throws(() => lib.registryReadKeys(), /BLOB_PATH_SALT/);
-  assert.throws(() => lib.registrySnapshotReadKeys(), /BLOB_PATH_SALT/);
   assert.throws(() => lib.tripReadKeys('abc'), /BLOB_PATH_SALT/);
   assert.throws(() => lib.draftReadPrefixes(), /BLOB_PATH_SALT/);
   assert.throws(() => lib.notesReadKeys(), /BLOB_PATH_SALT/);
@@ -183,9 +182,7 @@ test('lib: current salt set -> read keys are [salted] only, write salted', async
   assert.equal(lib.registryWriteKey(), curKey('trip_registry.json'));
   // The registry snapshots are siblings of the registry itself: same
   // salted segment, dated names (registry recovery snapshot, msg 243;
-  // dated generations, msg 245). The undated read key survives only so
-  // the sweep can locate the legacy #188 key for removal.
-  assert.deepEqual(lib.registrySnapshotReadKeys(), [curKey('trip_registry.snapshot.json')]);
+  // dated generations, msg 245).
   assert.deepEqual(lib.registrySnapshotReadKeysForDate('2026-12-10'), [curKey('trip_registry.snapshot.2026-12-10.json')]);
   assert.equal(lib.registrySnapshotWriteKeyForDate('2026-12-10'), curKey('trip_registry.snapshot.2026-12-10.json'));
   assert.equal(lib.registrySnapshotFamilyPrefix(), curKey('trip_registry.snapshot.'));
