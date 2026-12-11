@@ -20,8 +20,8 @@
 //       sweep time is the signal the watchdog exists to surface);
 //   (c) UNREADABLE registry -> same as (b);
 //   (d) snapshot write failure -> the sweep still completes its other
-//       work and records the failure in the summary (loud in the
-//       record, not fatal to the sweep);
+//       work and records the failure in the summary AND in the
+//       failures array (see the write + prune alerts note below);
 //   (e) two generations on different dates coexist, each holding its
 //       own day's registry content;
 //   (f) eight generations prune to the newest 7;
@@ -76,6 +76,34 @@
 // familyListError still in the summary, no comparison object, and the
 // snapshot still writes (the listing fault never reached the write).
 //
+// Write + prune alerts (Dec 11, 2026, Claude msg 259 follow-up): the
+// two remaining summary-only snapshot faults join the failures
+// channel with the same treatment. A snapshot WRITE failure was the
+// most important silent fault on this path -- one failed write means
+// that day has no backup, and repeated failures mean the generations
+// stop tracking the registry while every run still reports ok. It
+// now ALSO posts a registry_snapshot entry with outcome
+// 'write-failed' (the summary's status/error recording is unchanged);
+// case (d)'s old summary-only assertion -- failures empty, run ok --
+// encoded exactly the silent behavior being removed and now expects
+// the entry and the failure close. A PRUNE failure (retention: the
+// family listing for retention throws, or a generation delete fails)
+// is recorded in the summary as pruneError -- per-delete failures
+// were previously swallowed best-effort and recorded nowhere -- and
+// now ALSO posts an entry with outcome 'prune-failed'; pruneError
+// stays in the summary. The pins: (d) write failure -> entry naming
+// 'write-failed', other work completed, and pruning never ran (a
+// write failure returns before retention, so no prune entry can
+// co-post -- the actual behavior, pinned as-is); (m) a generation
+// delete fails -> entry naming 'prune-failed', pruneError in the
+// summary, the new generation written, the un-deleted generation
+// still present, other work completed; (l) the listing fault hits
+// retention too, so its pruneError now posts the 'prune-failed'
+// entry alongside 'family-list-error' (both faults post; neither is
+// deduped behind the other). The legacy undated key's delete failure
+// keeps its own summary field (legacySnapshotError) and does not
+// post -- it is neither the write fault nor the pruneError path.
+//
 // The @vercel/blob import is redirected to the in-memory stub via
 // test/stub-hooks.mjs; Anthropic is stubbed at the fetch layer, like
 // the other cron-cache suites.
@@ -129,7 +157,7 @@ globalThis.fetch = async function (url, opts) {
 };
 
 function reset(script) {
-  globalThis.__blobState = { blobs: new Map(), delCalls: [], putCalls: [], putFaults: new Map(), listFaults: new Map() };
+  globalThis.__blobState = { blobs: new Map(), delCalls: [], putCalls: [], putFaults: new Map(), listFaults: new Map(), delFaults: new Map() };
   anthropicScript = (script || []).slice();
   anthropicRequests = [];
 }
@@ -304,26 +332,38 @@ test('(c) sweep with an UNREADABLE registry writes no snapshot and records the a
   assert.equal(summary.rec.outcome, 'fail');
 });
 
-test('(d) a failed snapshot write is recorded but the sweep completes its other work', async () => {
+test('(d) a failed snapshot write alerts in the failures array but the sweep completes its other work', async () => {
   reset([textResp('2027-01-01 | DCA | Stub Event | 9:00 PM\n2027-01-02 | DL | Second Stub Event | fireworks at 9:30 PM, weather permitting')]);
   seedFreshWorld({ eventsStale: true, oldVerdict: true });
   // A prior generation is seeded so the comparison is a clean
-  // no-drop: this case isolates the WRITE failure, which is the one
-  // snapshot fault that stays summary-only (the can't-compare alerts
-  // are pinned by (a)/(k)/(l)).
+  // no-drop: this case isolates the WRITE failure (the can't-compare
+  // alerts are pinned by (a)/(k)/(l), the prune alert by (m)).
   seed(datedKey(daysAgoYmd(1)), REGISTRY_TEXT_1CODE);
   seed(REG_KEY, REGISTRY_TEXT);
   globalThis.__blobState.putFaults.set(DATED_KEY, new Error('snapshot put boom'));
   const res = mockRes();
   await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
-  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  // The write-failure alert closes the run as a failure, exactly like
+  // the drop and can't-compare entries do -- before this change the
+  // run reported ok with the fault only in the summary, which is the
+  // silent behavior being removed (that day simply has no backup).
+  assert.equal(res.statusCode, 500, JSON.stringify(res.body));
   assert.equal(rawBody(DATED_KEY), null, 'the failed write stored nothing');
   assert.equal(res.body.sweep.registrySnapshot.status, 'write-failed');
   assert.match(res.body.sweep.registrySnapshot.error, /snapshot put boom/);
   assert.deepEqual(res.body.sweep.registrySnapshot.comparison, {
     outcome: 'no-drop', priorDate: daysAgoYmd(1), priorCodes: 1, codes: 2,
   }, 'the comparison ran clean before the write failed');
-  assert.deepEqual(res.body.sweep.failures, [], 'a snapshot write failure is not a sweep failure');
+  // The fault ALSO posts to the failures array, naming itself...
+  const wf = res.body.sweep.failures.filter((f) => f.key === 'registry_snapshot');
+  assert.equal(wf.length, 1, 'exactly one snapshot failures entry');
+  assert.equal(wf[0].outcome, 'write-failed', 'the entry names the fault');
+  assert.match(wf[0].error, /snapshot put boom/, 'the entry carries the write error');
+  // ...and pruning never ran: a write failure returns before family
+  // retention, so there is no pruneError and no prune entry behind
+  // it (the actual control flow, pinned as-is).
+  assert.equal(res.body.sweep.registrySnapshot.pruneError, undefined, 'retention is not reached after a write failure');
+  assert.equal(res.body.sweep.registrySnapshot.generationsPruned, undefined, 'nothing was pruned');
   // The sweep's other work completed around the failure: retention ran
   // and the stale legacy key was healed.
   assert.equal(res.body.sweep.retentionDeleted, 1);
@@ -331,7 +371,8 @@ test('(d) a failed snapshot write is recorded but the sweep completes its other 
   const summary = allRecords().find((r) => r.kind === 'sweep-summary');
   assert.ok(summary, 'sweep-summary record written');
   assert.equal(summary.rec.registrySnapshot.status, 'write-failed');
-  assert.equal(summary.rec.outcome, 'ok');
+  assert.ok(summary.rec.failures.some((f) => f.key === 'registry_snapshot' && f.outcome === 'write-failed'), 'the stored record carries the alert too');
+  assert.equal(summary.rec.outcome, 'fail');
 });
 
 test('(e) two generations on different dates coexist, each with its own day\'s content', async () => {
@@ -549,15 +590,64 @@ test('(l) a FAILED family listing alerts as family-list-error -- familyListError
   assert.equal(res.body.sweep.registrySnapshot.comparison, undefined, 'no comparison object when the listing throws');
   // ...and the failures array gains the alert naming the case,
   // alongside the summary field (before, it stayed empty here too).
+  // Retention lists the family too, so the same listing fault ALSO
+  // lands as pruneError in the summary -- and since the prune fault
+  // now alerts as well (msg 259), this run posts BOTH entries:
+  // neither fault is deduped behind the other.
   const fle = res.body.sweep.failures.filter((f) => f.key === 'registry_snapshot');
-  assert.equal(fle.length, 1, 'exactly one snapshot failures entry');
-  assert.equal(fle[0].outcome, 'family-list-error', 'the entry names the case');
-  // Retention lists the family too; its fault is recorded separately
-  // in the summary, as before.
+  assert.equal(fle.length, 2, 'both snapshot faults post entries');
+  assert.deepEqual(fle.map((f) => f.outcome).sort(), ['family-list-error', 'prune-failed'], 'the entries name both cases');
   assert.match(res.body.sweep.registrySnapshot.pruneError, /family list boom/);
   const summary = allRecords().find((r) => r.kind === 'sweep-summary');
   assert.ok(summary, 'sweep-summary record written');
   assert.match(summary.rec.registrySnapshot.familyListError, /family list boom/);
-  assert.ok(summary.rec.failures.some((f) => f.key === 'registry_snapshot' && f.outcome === 'family-list-error'), 'the stored record carries the alert too');
+  assert.ok(summary.rec.failures.some((f) => f.key === 'registry_snapshot' && f.outcome === 'family-list-error'), 'the stored record carries the listing alert too');
+  assert.ok(summary.rec.failures.some((f) => f.key === 'registry_snapshot' && f.outcome === 'prune-failed'), 'the stored record carries the prune alert too');
+  assert.equal(summary.rec.outcome, 'fail');
+});
+
+test('(m) a FAILED generation prune delete alerts as prune-failed -- pruneError kept, the new generation written, other work completed', async () => {
+  reset([]);
+  seedFreshWorld({ oldVerdict: true });
+  // Yesterday's generation holds the same 2 codes: the comparison is
+  // a clean no-drop, so the prune alert is the only failures entry.
+  seed(datedKey(daysAgoYmd(1)), REGISTRY_TEXT);
+  // Six older generations besides: with today's write the family is
+  // 8 dated generations, so retention must delete the oldest.
+  for (let n = 2; n <= 7; n++) seed(datedKey(daysAgoYmd(n)), '{}');
+  seed(REG_KEY, REGISTRY_TEXT);
+  // The delete of the oldest generation fails.
+  globalThis.__blobState.delFaults.set('https://blob.test/' + datedKey(daysAgoYmd(7)), new Error('prune del boom'));
+  const res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
+  // The prune alert closes the run as a failure, like every other
+  // registry_snapshot entry -- before this change a failed generation
+  // delete was swallowed best-effort, recorded nowhere, and the run
+  // reported ok while the family grew past the retention cap.
+  assert.equal(res.statusCode, 500, JSON.stringify(res.body));
+  // The new generation was still written, byte for byte...
+  assert.equal(rawBody(DATED_KEY), REGISTRY_TEXT, 'the new generation writes despite the failed prune');
+  assert.equal(res.body.sweep.registrySnapshot.status, 'written');
+  assert.deepEqual(res.body.sweep.registrySnapshot.comparison, {
+    outcome: 'no-drop', priorDate: daysAgoYmd(1), priorCodes: 2, codes: 2,
+  }, 'the comparison ran clean');
+  // ...the failed delete is recorded as pruneError in the summary...
+  assert.match(res.body.sweep.registrySnapshot.pruneError, /prune del boom/);
+  assert.equal(res.body.sweep.registrySnapshot.generationsPruned, undefined, 'the only excess delete failed, so nothing was pruned');
+  // ...the un-deleted generation is still there (the family sits over
+  // the cap until a later sweep's delete succeeds)...
+  assert.notEqual(rawBody(datedKey(daysAgoYmd(7))), null, 'the oldest generation survives its failed delete');
+  assert.equal(datedKeysPresent().length, 8, 'the family holds 8 generations');
+  // ...and the fault ALSO posts to the failures array, naming itself.
+  const pf = res.body.sweep.failures.filter((f) => f.key === 'registry_snapshot');
+  assert.equal(pf.length, 1, 'exactly one snapshot failures entry');
+  assert.equal(pf[0].outcome, 'prune-failed', 'the entry names the fault');
+  assert.match(pf[0].error, /prune del boom/, 'the entry carries the delete error');
+  // The sweep's other work completed around the failure.
+  assert.equal(res.body.sweep.retentionDeleted, 1, 'verdict retention still ran');
+  const summary = allRecords().find((r) => r.kind === 'sweep-summary');
+  assert.ok(summary, 'sweep-summary record written');
+  assert.match(summary.rec.registrySnapshot.pruneError, /prune del boom/);
+  assert.ok(summary.rec.failures.some((f) => f.key === 'registry_snapshot' && f.outcome === 'prune-failed'), 'the stored record carries the alert too');
   assert.equal(summary.rec.outcome, 'fail');
 });

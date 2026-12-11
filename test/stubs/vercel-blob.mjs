@@ -78,6 +78,12 @@ export async function put(pathname, body, opts = {}) {
 export async function del(url) {
   const st = state();
   st.delCalls.push(url);
+  // Fault hook (registry-snapshot suite): a test may arm a per-URL
+  // delete failure via __blobState.delFaults = Map<url, Error>. The
+  // call is recorded above, then the armed error is thrown and
+  // nothing is deleted. Suites that never set delFaults are
+  // unaffected.
+  if (st.delFaults && st.delFaults.has(url)) throw st.delFaults.get(url);
   for (const [k, b] of st.blobs) {
     if (b.url === url) st.blobs.delete(k);
   }
