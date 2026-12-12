@@ -47,7 +47,7 @@ const CRON_SRC = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.
 // ---- roster contents --------------------------------------------------------
 
 test('roster: versioned, and the ruled venue entries are present with their pins', () => {
-  assert.ok(Number.isInteger(ROSTER_VERSION) && ROSTER_VERSION === 4);
+  assert.ok(Number.isInteger(ROSTER_VERSION) && ROSTER_VERSION === 5);
   const byName = new Map(ROSTER_VENUES.map(v => [rosterNameKey(v.name), v]));
   const bvb = byName.get('bountiful valley brews');
   assert.ok(bvb, 'Bountiful Valley Brews missing');
@@ -72,7 +72,7 @@ test('roster: character entries carry the ruled statuses and verify-by dates', (
   const active = f4.find(c => c.status === 'active');
   assert.equal(active.park, 'DCA');
   assert.equal(active.location, 'Avengers Campus');
-  assert.deepEqual(active.limitedTime, { since: '2026-11-20', verifyBy: '2026-12-18' });
+  assert.deepEqual(active.limitedTime, { since: '2026-11-20', verifyBy: '2027-01-03' });
   const susp = f4.find(c => c.status === 'suspended');
   assert.equal(susp.park, 'DL');
   assert.equal(susp.location, 'Tomorrowland');
@@ -176,7 +176,7 @@ test('character merge: the roster decides -- Tomorrowland F4 suspended, DCA F4 a
   const f4dca = out.find(c => c.name === 'Fantastic Four' && c.park === 'DCA');
   assert.ok(f4dca);
   assert.equal(f4dca.status, 'active');
-  assert.deepEqual(f4dca.limitedTime, { since: '2026-11-20', verifyBy: '2026-12-18' });
+  assert.deepEqual(f4dca.limitedTime, { since: '2026-11-20', verifyBy: '2027-01-03' });
   for (const n of ['Bucky Barnes', 'Yelena Belova', 'Billie Doe', 'Doctor Doom']) {
     assert.ok(out.some(c => c.name === n && c.status === 'active'), n + ' not added');
   }
@@ -201,13 +201,13 @@ test('windows: placeable only inside [since, verifyBy]; suspended never', () => 
   const f4 = ROSTER_CHARACTERS.find(c => c.name === 'Fantastic Four' && c.status === 'active');
   assert.equal(characterPlaceableOn(f4, '2026-11-19'), false); // before the run began
   assert.equal(characterPlaceableOn(f4, '2026-11-20'), true);
-  assert.equal(characterPlaceableOn(f4, '2026-12-18'), true);  // verify-by day itself
-  assert.equal(characterPlaceableOn(f4, '2026-12-19'), false); // past verify-by: stops until re-verified
+  assert.equal(characterPlaceableOn(f4, '2027-01-03'), true);  // verify-by day itself
+  assert.equal(characterPlaceableOn(f4, '2027-01-04'), false); // past verify-by: stops until re-verified
   const susp = ROSTER_CHARACTERS.find(c => c.status === 'suspended');
   assert.equal(characterPlaceableOn(susp, '2026-12-10'), false);
   assert.equal(characterPlaceableOn({ name: 'Mickey Mouse' }, '2026-12-10'), true);
-  assert.equal(characterCoversAnyDate(f4, ['2026-12-19', '2026-12-20']), false);
-  assert.equal(characterCoversAnyDate(f4, ['2026-12-17', '2026-12-19']), true);
+  assert.equal(characterCoversAnyDate(f4, ['2027-01-04', '2027-01-05']), false);
+  assert.equal(characterCoversAnyDate(f4, ['2027-01-03', '2027-01-04']), true);
 });
 
 test('scheduler: pickCharacterMeet honors park, suspension, and the verify-by window', () => {
@@ -219,7 +219,7 @@ test('scheduler: pickCharacterMeet honors park, suspension, and the verify-by wi
   assert.equal(inWindow.name, 'Fantastic Four');
   assert.ok(inWindow.limitedTime);
   // Past verify-by: the F4 meet is gone with the other limited-time meets.
-  const expired = pickCharacterMeet(pool, ['marvel'], ['Disney California Adventure'], ['Meet Spider-Man'], null, '2026-12-19');
+  const expired = pickCharacterMeet(pool, ['marvel'], ['Disney California Adventure'], ['Meet Spider-Man'], null, '2027-01-04');
   assert.ok(!expired || expired.name !== 'Fantastic Four');
   // DL-only day: the meet moved parks -- a Disneyland day can no longer include it,
   // and the suspended Tomorrowland form is never placed.
@@ -367,6 +367,6 @@ test('handler character: the stored roster is the roster\u2019s version of the m
   const f4dl = chars.find(c => c.name === 'Fantastic Four' && c.park === 'DL');
   assert.ok(f4dl && f4dl.status === 'suspended', 'Tomorrowland F4 must be stored suspended');
   const f4dca = chars.find(c => c.name === 'Fantastic Four' && c.park === 'DCA');
-  assert.ok(f4dca && f4dca.status === 'active' && f4dca.limitedTime && f4dca.limitedTime.verifyBy === '2026-12-18');
+  assert.ok(f4dca && f4dca.status === 'active' && f4dca.limitedTime && f4dca.limitedTime.verifyBy === '2027-01-03');
   for (const n of ['Bucky Barnes', 'Yelena Belova', 'Billie Doe', 'Doctor Doom']) assert.ok(chars.some(c => c.name === n), n + ' not in stored roster');
 });

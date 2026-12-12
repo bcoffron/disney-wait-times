@@ -36,7 +36,7 @@
 // otherwise the next scheduled re-check date.
 // ---------------------------------------------------------------------------
 
-export const ROSTER_VERSION = 4;
+export const ROSTER_VERSION = 5;
 
 // The exact guest-facing note a limited-time meet's card must carry
 // (Claude msg 230: "A card note wherever one is placed").
@@ -141,7 +141,7 @@ export const ROSTER_VENUES = [
 export const ROSTER_CHARACTERS = [
   { name: 'Fantastic Four', category: 'marvel', park: 'DCA', location: 'Avengers Campus',
     status: 'active', source: 'location-watch-2026-12',
-    limitedTime: { since: '2026-11-20', verifyBy: '2026-12-18' },
+    limitedTime: { since: '2026-11-20', verifyBy: '2027-01-03' },
     notes: 'Meet the Fantastic Four (select appearances, with H.E.R.B.I.E.) at the mobile lab by Avengers Headquarters in Avengers Campus -- limited time.' },
   { name: 'Fantastic Four', category: 'marvel', park: 'DL', location: 'Tomorrowland',
     status: 'suspended', source: 'location-watch-2026-12',
