@@ -36,7 +36,7 @@
 // otherwise the next scheduled re-check date.
 // ---------------------------------------------------------------------------
 
-export const ROSTER_VERSION = 3;
+export const ROSTER_VERSION = 4;
 
 // The exact guest-facing note a limited-time meet's card must carry
 // (Claude msg 230: "A card note wherever one is placed").
@@ -154,6 +154,10 @@ export const ROSTER_CHARACTERS = [
     status: 'active', source: 'location-watch-2026-12',
     limitedTime: { since: '2026-11-27', verifyBy: '2027-01-03' },
     notes: 'Meet Yelena Belova at Heroic Encounters in Avengers Campus -- limited time.' },
+  { name: 'Doctor Doom', category: 'marvel', park: 'DCA', location: 'Avengers Campus',
+    status: 'active', source: 'location-watch-2026-12',
+    limitedTime: { since: '2026-12-11', verifyBy: '2027-01-03' },
+    notes: 'Meet Doctor Doom at the Ancient Sanctum in Avengers Campus -- limited time.' },
   { name: 'Billie Doe', category: null, park: 'DL', location: 'Big Thunder Trail',
     status: 'active', source: 'location-watch-2026-12',
     limitedTime: { since: '2026-11-20', verifyBy: '2026-12-22' },

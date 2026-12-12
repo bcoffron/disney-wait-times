@@ -47,7 +47,7 @@ const CRON_SRC = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.
 // ---- roster contents --------------------------------------------------------
 
 test('roster: versioned, and the ruled venue entries are present with their pins', () => {
-  assert.ok(Number.isInteger(ROSTER_VERSION) && ROSTER_VERSION === 3);
+  assert.ok(Number.isInteger(ROSTER_VERSION) && ROSTER_VERSION === 4);
   const byName = new Map(ROSTER_VENUES.map(v => [rosterNameKey(v.name), v]));
   const bvb = byName.get('bountiful valley brews');
   assert.ok(bvb, 'Bountiful Valley Brews missing');
@@ -82,6 +82,13 @@ test('roster: character entries carry the ruled statuses and verify-by dates', (
     assert.equal(c.park, 'DCA');
     assert.deepEqual(c.limitedTime, { since: '2026-11-27', verifyBy: '2027-01-03' });
   }
+  const doom = ROSTER_CHARACTERS.find(c => c.name === 'Doctor Doom');
+  assert.ok(doom, 'Doctor Doom missing');
+  assert.equal(doom.category, 'marvel');
+  assert.equal(doom.park, 'DCA');
+  assert.equal(doom.location, 'Avengers Campus');
+  assert.equal(doom.status, 'active');
+  assert.deepEqual(doom.limitedTime, { since: '2026-12-11', verifyBy: '2027-01-03' });
   const billie = ROSTER_CHARACTERS.find(c => c.name === 'Billie Doe');
   assert.ok(billie);
   assert.equal(billie.park, 'DL');
@@ -170,7 +177,7 @@ test('character merge: the roster decides -- Tomorrowland F4 suspended, DCA F4 a
   assert.ok(f4dca);
   assert.equal(f4dca.status, 'active');
   assert.deepEqual(f4dca.limitedTime, { since: '2026-11-20', verifyBy: '2026-12-18' });
-  for (const n of ['Bucky Barnes', 'Yelena Belova', 'Billie Doe']) {
+  for (const n of ['Bucky Barnes', 'Yelena Belova', 'Billie Doe', 'Doctor Doom']) {
     assert.ok(out.some(c => c.name === n && c.status === 'active'), n + ' not added');
   }
   const mickey = out.find(c => c.name === 'Mickey Mouse');
@@ -361,5 +368,5 @@ test('handler character: the stored roster is the roster\u2019s version of the m
   assert.ok(f4dl && f4dl.status === 'suspended', 'Tomorrowland F4 must be stored suspended');
   const f4dca = chars.find(c => c.name === 'Fantastic Four' && c.park === 'DCA');
   assert.ok(f4dca && f4dca.status === 'active' && f4dca.limitedTime && f4dca.limitedTime.verifyBy === '2026-12-18');
-  for (const n of ['Bucky Barnes', 'Yelena Belova', 'Billie Doe']) assert.ok(chars.some(c => c.name === n), n + ' not in stored roster');
+  for (const n of ['Bucky Barnes', 'Yelena Belova', 'Billie Doe', 'Doctor Doom']) assert.ok(chars.some(c => c.name === n), n + ' not in stored roster');
 });
