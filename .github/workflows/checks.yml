@@ -117,6 +117,8 @@ jobs:
         run: node --test test/cache-carry-forward.test.mjs
       - name: Cache force + stale consumers suite (msg 241)
         run: node --test test/cache-force-stale.test.mjs
+      - name: Cache clobber conditional-writes suite (msg 284)
+        run: node --test test/cache-clobber.test.mjs
       - name: Salt rotation suite
         run: node --test test/salt-rotation.test.mjs
       - name: Registry guard suite (msg 237)

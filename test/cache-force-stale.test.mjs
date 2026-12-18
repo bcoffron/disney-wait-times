@@ -87,7 +87,7 @@ globalThis.fetch = async function (url, opts) {
     return { status: 200, ok: true, json: async () => r };
   }
   if (u.startsWith('https://blob.test/')) {
-    const p = decodeURIComponent(u.slice('https://blob.test/'.length)).split('?')[0];
+    const p = decodeURIComponent(u.slice('https://blob.test/'.length).split('?')[0]).split('?')[0];
     const entry = globalThis.__blobState && globalThis.__blobState.blobs.get(p);
     const body = entry && entry.body != null ? entry.body : (entry && entry.json != null ? JSON.stringify(entry.json) : '{}');
     return { status: 200, ok: !!entry, json: async () => JSON.parse(body), text: async () => body };

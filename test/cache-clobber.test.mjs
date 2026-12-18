@@ -1,0 +1,253 @@
+// Tests for the Dec 2026 cache-clobber fix (Claude msg 284):
+// Thursday single-section builds and the daily sweep's fanout were
+// silently overwriting each other -- every writer of a sectioned
+// park_intel blob did read-modify-write against the CDN-cached blob
+// URL, so a stale read written back dropped sections other runs had
+// landed (DINING_CLOSURES lost its Dec 3/10/17 builds under ok
+// verdicts). The fix: cache-busted reads, the ETag taken from the
+// response that delivered the content, ifMatch-conditional writes
+// with bounded re-read/re-merge retries, fail-not-ok verdicts when a
+// write cannot land, and no write at all from a fanout that built
+// nothing.
+//
+// The fetch stub below models the CDN honestly: it can be armed to
+// serve a STALE snapshot (old body + old ETag) for a bounded number of
+// reads, cache-bust or not. On pristine code every scenario below
+// loses a landed section or writes on a no-op run; with the fix the
+// conditional write refuses the stale base and the retry lands on the
+// current one.
+//
+//   node --test test/cache-clobber.test.mjs
+import { register } from 'node:module';
+register('./stub-hooks.mjs', import.meta.url);
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+process.env.CRON_SECRET = 'test-secret-x';
+process.env.ADMIN_KEY = 'test-admin';
+process.env.ANTHROPIC_API_KEY = 'test-key';
+
+const handler = (await import('../api/cron-cache.js')).default;
+const blobStub = await import('./stubs/vercel-blob.mjs');
+
+const DYN = 'twize/park_intel_dl_dynamic.json';
+const DYNAMIC_SECTIONS = ['CURRENT_CLOSURES', 'CLOSURES', 'DINING_CLOSURES', 'SPECIAL_EVENTS', 'CURRENT_LL_PRICING', 'TRIP_CONTEXT'];
+
+// ---- fetch stub -----------------------------------------------------------
+let anthropicScript = [];
+// pathname -> { body, etag, serves } : while serves > 0, reads of this
+// pathname return the snapshot instead of the stored entry.
+let staleArm = new Map();
+
+globalThis.fetch = async function (url, opts) {
+  const u = String(url);
+  if (u.includes('api.anthropic.com')) {
+    const r = anthropicScript.shift();
+    if (!r) throw new Error('no scripted Anthropic response left');
+    return { status: 200, ok: true, headers: { get: () => null }, json: async () => r };
+  }
+  if (u.startsWith('https://blob.test/')) {
+    const p = u.slice('https://blob.test/'.length).split('?')[0];
+    const arm = staleArm.get(p);
+    if (arm && arm.serves > 0) {
+      arm.serves -= 1;
+      return {
+        status: 200, ok: true,
+        headers: { get: (h) => (String(h).toLowerCase() === 'etag' ? arm.etag : null) },
+        json: async () => JSON.parse(arm.body),
+        text: async () => arm.body,
+      };
+    }
+    const entry = globalThis.__blobState && globalThis.__blobState.blobs.get(p);
+    const body = entry && entry.body != null ? entry.body : '{}';
+    const etag = entry ? entry.etag : null;
+    return {
+      status: 200, ok: true,
+      headers: { get: (h) => (String(h).toLowerCase() === 'etag' ? etag : null) },
+      json: async () => JSON.parse(body),
+      text: async () => body,
+    };
+  }
+  throw new Error('unexpected fetch: ' + u);
+};
+
+let seedSeq = 0;
+function seed(pathname, obj, etag) {
+  const body = typeof obj === 'string' ? obj : JSON.stringify(obj);
+  seedSeq += 1;
+  globalThis.__blobState.blobs.set(pathname, {
+    pathname, url: 'https://blob.test/' + pathname, downloadUrl: 'https://blob.test/' + pathname,
+    size: body.length, body, uploadedAt: new Date().toISOString(), etag: etag || ('etag-seed-' + seedSeq),
+  });
+  return globalThis.__blobState.blobs.get(pathname);
+}
+function storedData(pathname) {
+  const e = globalThis.__blobState.blobs.get(pathname);
+  if (!e) return null;
+  const raw = JSON.parse(e.body);
+  return (raw && raw.data && raw.data.sections) ? raw.data : raw;
+}
+function mockRes() {
+  return {
+    headers: {}, statusCode: null, body: null,
+    setHeader(k, v) { this.headers[k] = v; },
+    status(code) { this.statusCode = code; return this; },
+    json(obj) { this.body = obj; return this; },
+    end() { return this; },
+  };
+}
+function jsonResp(text) {
+  return {
+    content: [{ type: 'text', text }],
+    stop_reason: 'end_turn',
+    usage: { input_tokens: 100, output_tokens: 200, server_tool_use: { web_search_requests: 1 } },
+  };
+}
+function closureEntry(name) {
+  return [{ name, park: 'DL', land: 'Testland', status: 'closed_for_refurbishment', closeDate: null, reopenDate: null, reopenConfidence: 'unknown', note: 'test entry' }];
+}
+function dynBlob(sections, meta) {
+  return { built_at: '2026-11-26T04:30:54.647Z', park: 'Disneyland', cache_type: 'dynamic', trip_code: 'BCDIS2026', sections, section_meta: meta, last_section_built: 'DINING_CLOSURES', last_updated: '2026-11-26T04:30:54.647Z', sections_built: Object.keys(meta).length };
+}
+function oldMeta() {
+  const m = {};
+  for (const n of DYNAMIC_SECTIONS) m[n] = { built: true, length: 100, built_at: '2026-11-26T04:30:54.647Z' };
+  return m;
+}
+function runSection(section) {
+  const res = mockRes();
+  return handler({ method: 'GET', headers: { authorization: 'Bearer test-secret-x' }, query: { key: 'park_intel_dl_dynamic', section } }, res).then(() => res);
+}
+function runFanout() {
+  const res = mockRes();
+  return handler({ method: 'GET', headers: { authorization: 'Bearer test-secret-x' }, query: { key: 'park_intel_dl_dynamic' } }, res).then(() => res);
+}
+function verdictsFor(section) {
+  const out = [];
+  for (const [pathname, e] of globalThis.__blobState.blobs) {
+    if (!pathname.startsWith('twize/verdicts/')) continue;
+    const rec = JSON.parse(e.body);
+    if (rec && rec.type === 'verdict' && rec.key === 'park_intel_dl_dynamic' && rec.section === section) out.push(rec);
+  }
+  return out.sort((a, b) => (a.ts < b.ts ? -1 : 1));
+}
+function reset() {
+  globalThis.__blobState = { blobs: new Map(), delCalls: [], putCalls: [] };
+  staleArm = new Map();
+  anthropicScript = [];
+}
+
+test('thursday self-clobber: a single-section build reading a stale base cannot drop the previous build', async () => {
+  reset();
+  const sections = { CLOSURES: closureEntry('OLD CLOSURES'), CURRENT_CLOSURES: 'OLD CURRENT TEXT: the current closures rundown as prose, the shape this section is stored in.', DINING_CLOSURES: closureEntry('OLD DINING') };
+  const seeded = seed(DYN, { data: dynBlob(sections, oldMeta()), ts: Date.now() });
+
+  // 04:00 run lands new CLOSURES.
+  anthropicScript = [jsonResp(JSON.stringify(closureEntry('NEW CLOSURES')))];
+  const resA = await runSection('CLOSURES');
+  assert.equal(resA.statusCode, 200, JSON.stringify(resA.body));
+  assert.equal(storedData(DYN).sections.CLOSURES[0].name, 'NEW CLOSURES');
+
+  // 04:15 run's read is served the pre-04:00 snapshot (CDN lag), twice
+  // over: enough for a first attempt, not for a retry.
+  staleArm.set(DYN, { body: seeded.body, etag: seeded.etag, serves: 1 });
+  anthropicScript = [jsonResp('NEW CURRENT TEXT: the refreshed current closures rundown as prose, with the day\'s refurbishments and returns described in full sentences for guests.')];
+  const resB = await runSection('CURRENT_CLOSURES');
+  assert.equal(resB.statusCode, 200, JSON.stringify(resB.body));
+
+  const after = storedData(DYN);
+  assert.ok(String(after.sections.CURRENT_CLOSURES).includes('NEW CURRENT TEXT'), 'the 04:15 build landed');
+  assert.equal(after.sections.CLOSURES[0].name, 'NEW CLOSURES', 'the 04:00 build survived the 04:15 write');
+  assert.equal(after.sections.DINING_CLOSURES[0].name, 'OLD DINING', 'untouched sections untouched');
+  const v = verdictsFor('CURRENT_CLOSURES');
+  assert.equal(v[v.length - 1].outcome, 'ok', 'landed write verdicts ok');
+});
+
+test('no-op fanout writes nothing: no put, no last_updated re-stamp (ruling (a))', async () => {
+  reset();
+  const sections = {};
+  const meta = {};
+  const future = new Date(Date.now() + 20 * 86400000).toISOString();
+  for (const n of DYNAMIC_SECTIONS) {
+    sections[n] = 'fresh ' + n;
+    meta[n] = { built: true, length: 100, built_at: new Date().toISOString(), expires_at: future };
+  }
+  const seeded = seed(DYN, { data: dynBlob(sections, meta), ts: Date.now() });
+  const putsBefore = globalThis.__blobState.putCalls.filter((p) => p === DYN).length;
+
+  const res = await runFanout();
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(res.body.fanout.built, 0, 'nothing was stale, nothing built');
+
+  const putsAfter = globalThis.__blobState.putCalls.filter((p) => p === DYN).length;
+  assert.equal(putsAfter, putsBefore, 'no write to the blob on a no-op run');
+  const after = globalThis.__blobState.blobs.get(DYN);
+  assert.equal(after.body, seeded.body, 'stored bytes identical: uploadedAt cannot move');
+  assert.equal(after.etag, seeded.etag, 'stored version unchanged');
+});
+
+test('sweep-style fanout heal on a stale base cannot drop thursday sections', async () => {
+  reset();
+  // Store state AFTER Thursday: DINING_CLOSURES carries the new build.
+  const sections = { CLOSURES: closureEntry('THU CLOSURES'), CURRENT_CLOSURES: 'THU CURRENT TEXT: prose rundown.', DINING_CLOSURES: closureEntry('THU DINING'), SPECIAL_EVENTS: 'old events', CURRENT_LL_PRICING: 'old pricing', TRIP_CONTEXT: 'old context' };
+  const meta = oldMeta();
+  meta.DINING_CLOSURES = { built: true, length: 100, built_at: '2026-12-17T04:30:59.227Z' };
+  meta.CLOSURES = { built: true, length: 100, built_at: '2026-12-17T04:01:07.023Z' };
+  meta.CURRENT_CLOSURES = { built: true, length: 100, built_at: '2026-12-17T04:15:52.965Z' };
+  // SPECIAL_EVENTS is the one stale section the fanout will heal.
+  meta.SPECIAL_EVENTS = { built: true, length: 100, built_at: '2026-10-01T04:00:00.000Z' };
+  seed(DYN, { data: dynBlob(sections, meta), ts: Date.now() });
+
+  // The fanout's reads are served the base from BEFORE Thursday's
+  // DINING_CLOSURES write (old body, old etag), for its first two reads.
+  const staleSections = { ...sections, DINING_CLOSURES: closureEntry('OLD DINING') };
+  const staleMeta = { ...meta, DINING_CLOSURES: { built: true, length: 100, built_at: '2026-11-26T04:30:54.647Z' } };
+  staleArm.set(DYN, { body: JSON.stringify({ data: dynBlob(staleSections, staleMeta), ts: Date.now() }), etag: 'etag-stale-base', serves: 2 });
+
+  anthropicScript = [jsonResp('Fresh special events guidance for the season: ticketed evenings, seasonal overlays, and the parade schedule changes guests should plan around this month, described in full.')];
+  const res = await runFanout();
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(res.body.fanout.built, 1, 'only the stale section built');
+  assert.equal(res.body.fanout.failed, 0, JSON.stringify(res.body.fanout.errors));
+
+  const after = storedData(DYN);
+  assert.equal(after.sections.DINING_CLOSURES[0].name, 'THU DINING', 'thursday dining build survived the fanout flush');
+  assert.equal(after.sections.CLOSURES[0].name, 'THU CLOSURES', 'thursday closures build survived');
+  assert.ok(String(after.sections.CURRENT_CLOSURES).includes('THU CURRENT TEXT'), 'thursday current-closures build survived');
+  assert.ok(String(after.sections.SPECIAL_EVENTS).includes('Fresh special events'), 'the healed section landed');
+});
+
+test('write that cannot land after bounded retries records fail, not ok (single-section)', async () => {
+  reset();
+  const sections = { CLOSURES: closureEntry('OLD CLOSURES'), CURRENT_CLOSURES: closureEntry('OLD CURRENT'), DINING_CLOSURES: closureEntry('OLD DINING') };
+  seed(DYN, { data: dynBlob(sections, oldMeta()), ts: Date.now() });
+
+  // Every put to the dynamic blob is preceded by a concurrent write
+  // landing first (the hook re-arms itself), so every conditional
+  // write loses its race.
+  const st = globalThis.__blobState;
+  let inHook = false;
+  const interfere = async (pathname) => {
+    st.putInterference = interfere;
+    if (pathname !== DYN || inHook) return;
+    inHook = true;
+    try {
+      const cur = st.blobs.get(DYN);
+      const data = JSON.parse(cur.body);
+      data.data.last_updated = new Date().toISOString();
+      await blobStub.put(DYN, JSON.stringify(data), { access: 'public', addRandomSuffix: false, contentType: 'application/json', allowOverwrite: true });
+    } finally { inHook = false; }
+  };
+  st.putInterference = interfere;
+
+  anthropicScript = [jsonResp(JSON.stringify(closureEntry('NEW CLOSURES')))];
+  const res = await runSection('CLOSURES');
+  st.putInterference = null;
+
+  assert.equal(res.statusCode, 500, 'the build fails loudly: ' + JSON.stringify(res.body));
+  const v = verdictsFor('CLOSURES');
+  assert.ok(v.length >= 1, 'a verdict was recorded');
+  assert.equal(v[v.length - 1].outcome, 'fail', 'newest verdict is fail, not ok');
+  assert.equal(storedData(DYN).sections.CLOSURES[0].name, 'OLD CLOSURES', 'the unlanded build is not in the store');
+});
