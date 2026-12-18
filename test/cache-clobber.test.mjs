@@ -18,6 +18,16 @@
 // current one.
 //
 //   node --test test/cache-clobber.test.mjs
+//
+// Weak-ETag cases (Dec 2026; Claude msg 286, ruling (A)): production
+// fetch responses for these blobs come back gzip-encoded, and the
+// CDN weakens the ETag on encoded responses (W/"...") while the
+// store's etag is the strong quoted value -- the Dec 18 forced
+// restores failed loudly on exactly that mismatch. The fix strips a
+// leading W/ ONLY when the read response carries a Content-Encoding
+// header. Cases 1 and 2 fail on the shipped (msg 284) code and pass
+// with the normalization; case 3 passes on both -- it is the guard
+// that the normalization did not become an unconditional strip.
 import { register } from 'node:module';
 register('./stub-hooks.mjs', import.meta.url);
 
@@ -54,7 +64,7 @@ globalThis.fetch = async function (url, opts) {
       arm.serves -= 1;
       return {
         status: 200, ok: true,
-        headers: { get: (h) => (String(h).toLowerCase() === 'etag' ? arm.etag : null) },
+        headers: { get: (h) => { const k = String(h).toLowerCase(); if (k === 'etag') return arm.etag; if (k === 'content-encoding') return arm.encoding != null ? arm.encoding : null; return null; } },
         json: async () => JSON.parse(arm.body),
         text: async () => arm.body,
       };
@@ -62,9 +72,16 @@ globalThis.fetch = async function (url, opts) {
     const entry = globalThis.__blobState && globalThis.__blobState.blobs.get(p);
     const body = entry && entry.body != null ? entry.body : '{}';
     const etag = entry ? entry.etag : null;
+    // Weak-serve model (msg 286): an entry seeded with weakServe
+    // delivers its CURRENT body under the weak form of its store etag,
+    // with a gzip Content-Encoding when weakServe === 'gzip' and no
+    // encoding header when weakServe === 'none' -- the two production
+    // shapes the normalization has to tell apart.
+    const servedEtag = entry && entry.weakServe ? 'W/' + entry.etag : etag;
+    const servedEnc = entry && entry.weakServe === 'gzip' ? 'gzip' : null;
     return {
       status: 200, ok: true,
-      headers: { get: (h) => (String(h).toLowerCase() === 'etag' ? etag : null) },
+      headers: { get: (h) => { const k = String(h).toLowerCase(); if (k === 'etag') return servedEtag; if (k === 'content-encoding') return servedEnc; return null; } },
       json: async () => JSON.parse(body),
       text: async () => body,
     };
@@ -73,12 +90,13 @@ globalThis.fetch = async function (url, opts) {
 };
 
 let seedSeq = 0;
-function seed(pathname, obj, etag) {
+function seed(pathname, obj, etag, opts) {
   const body = typeof obj === 'string' ? obj : JSON.stringify(obj);
   seedSeq += 1;
   globalThis.__blobState.blobs.set(pathname, {
     pathname, url: 'https://blob.test/' + pathname, downloadUrl: 'https://blob.test/' + pathname,
     size: body.length, body, uploadedAt: new Date().toISOString(), etag: etag || ('etag-seed-' + seedSeq),
+    weakServe: opts && opts.weakServe,
   });
   return globalThis.__blobState.blobs.get(pathname);
 }
@@ -250,4 +268,62 @@ test('write that cannot land after bounded retries records fail, not ok (single-
   assert.ok(v.length >= 1, 'a verdict was recorded');
   assert.equal(v[v.length - 1].outcome, 'fail', 'newest verdict is fail, not ok');
   assert.equal(storedData(DYN).sections.CLOSURES[0].name, 'OLD CLOSURES', 'the unlanded build is not in the store');
+});
+
+test('weak etag + gzip encoding: a fresh read lands (msg 286 case 1)', async () => {
+  reset();
+  const sections = { CLOSURES: closureEntry('OLD CLOSURES'), CURRENT_CLOSURES: 'OLD CURRENT TEXT: prose rundown.', DINING_CLOSURES: closureEntry('OLD DINING') };
+  // The store etag is the strong quoted value; every read of the
+  // current copy delivers it weakened (W/...) under a gzip
+  // Content-Encoding -- the production shape from the Dec 18 restores.
+  seed(DYN, { data: dynBlob(sections, oldMeta()), ts: Date.now() }, '"store-v1"', { weakServe: 'gzip' });
+
+  anthropicScript = [jsonResp(JSON.stringify(closureEntry('NEW CLOSURES')))];
+  const res = await runSection('CLOSURES');
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(storedData(DYN).sections.CLOSURES[0].name, 'NEW CLOSURES', 'the build landed through the weak-etag read');
+  assert.equal(storedData(DYN).sections.DINING_CLOSURES[0].name, 'OLD DINING', 'untouched sections untouched');
+  const v = verdictsFor('CLOSURES');
+  assert.equal(v[v.length - 1].outcome, 'ok', 'landed write verdicts ok');
+});
+
+test('weak etag + gzip encoding: a stale read is still refused (msg 286 case 2)', async () => {
+  reset();
+  const sections = { CLOSURES: closureEntry('OLD CLOSURES'), CURRENT_CLOSURES: 'CURRENT TEXT: prose rundown.', DINING_CLOSURES: closureEntry('CURRENT DINING') };
+  const seeded = seed(DYN, { data: dynBlob(sections, oldMeta()), ts: Date.now() }, '"store-v2"', { weakServe: 'gzip' });
+
+  // The first read is served a stale snapshot whose etag is the weak
+  // form of the OLD version's etag, also gzip-encoded. Normalization
+  // strips the W/ -- and the check still refuses it, because the
+  // stripped value is the old version's, not the store's current one.
+  // The retry reads the current copy (weak + gzip) and lands.
+  const staleSections = { ...sections, DINING_CLOSURES: closureEntry('STALE DINING') };
+  staleArm.set(DYN, { body: JSON.stringify({ data: dynBlob(staleSections, oldMeta()), ts: Date.now() }), etag: 'W/"store-v1"', encoding: 'gzip', serves: 1 });
+
+  anthropicScript = [jsonResp(JSON.stringify(closureEntry('NEW CLOSURES')))];
+  const res = await runSection('CLOSURES');
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  const after = storedData(DYN);
+  assert.equal(after.sections.CLOSURES[0].name, 'NEW CLOSURES', 'the build landed on the retry');
+  assert.equal(after.sections.DINING_CLOSURES[0].name, 'CURRENT DINING', 'the stale base did not clobber the current section');
+  const v = verdictsFor('CLOSURES');
+  assert.equal(v[v.length - 1].outcome, 'ok', 'landed write verdicts ok');
+  assert.ok(seeded.etag === '"store-v2"', 'seed sanity');
+});
+
+test('weak etag with NO encoding is refused (msg 286 case 3)', async () => {
+  reset();
+  const sections = { CLOSURES: closureEntry('OLD CLOSURES'), CURRENT_CLOSURES: 'OLD CURRENT TEXT: prose rundown.', DINING_CLOSURES: closureEntry('OLD DINING') };
+  // Same weak form as case 1, but the response carries no
+  // Content-Encoding: the W/ must NOT be stripped, so the tag counts
+  // as a mismatch and the write is refused -- loudly, after the bound.
+  seed(DYN, { data: dynBlob(sections, oldMeta()), ts: Date.now() }, '"store-v3"', { weakServe: 'none' });
+
+  anthropicScript = [jsonResp(JSON.stringify(closureEntry('NEW CLOSURES')))];
+  const res = await runSection('CLOSURES');
+  assert.equal(res.statusCode, 500, 'the build fails loudly rather than landing on an unexplained weak tag: ' + JSON.stringify(res.body));
+  const v = verdictsFor('CLOSURES');
+  assert.ok(v.length >= 1, 'a verdict was recorded');
+  assert.equal(v[v.length - 1].outcome, 'fail', 'newest verdict is fail, not ok');
+  assert.equal(storedData(DYN).sections.CLOSURES[0].name, 'OLD CLOSURES', 'nothing landed');
 });

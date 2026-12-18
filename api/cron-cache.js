@@ -662,6 +662,26 @@ async function blobStore(key, cacheData) {
 // the real store -- its responses carry one, verified Dec 18, 2026), the
 // write degrades to the pre-fix unconditional form rather than pairing
 // the content with an ETag from any other source.
+//
+// Weak-ETag addendum (Dec 2026; Claude msg 286, ruling (A)): the first
+// production use of this path (the Dec 18, 2026 forced CLOSURES /
+// DINING_CLOSURES restores) failed loudly on every attempt -- no stale
+// write landed, but no write landed at all. Cause: responses to the
+// function's fetches come back content-encoded (gzip), and the CDN
+// weakens the ETag on encoded responses (W/"...") while the store's
+// etag is the strong quoted value; the Dec 18 feasibility check had
+// measured an unencoded HEAD response, which carries the strong form.
+// Compression is the one transformation known to weaken the tag
+// without changing the decoded bytes the merge is computed from, so
+// readSectionedBlob strips a leading W/ ONLY when the response that
+// delivered the content carries a Content-Encoding header (Node's
+// fetch leaves that header in place after decompressing). A weak tag
+// on an UNENCODED response has some other cause: it is kept exactly
+// as delivered, the ifMatch check refuses it, and the write fails
+// loudly like any other mismatch. The check is not weakened: a stale
+// read's stripped tag is the OLD version's value and still mismatches
+// the store's current one (test/cache-clobber.test.mjs, msg 286
+// cases 1-3).
 const SECTION_WRITE_ATTEMPTS = 3;
 
 // The fresh read is downloadUrl + '?t=<unique>' (the house pattern in
@@ -694,18 +714,33 @@ function emptySectionedCache(cacheKey) {
   };
 }
 
+// The ETag a conditional write may use for a read response: the value
+// exactly as delivered, with ONE normalization (msg 286 ruling (A)) --
+// a leading W/ is stripped when, and only when, the response carried
+// a Content-Encoding header (compression weakened the tag; the decoded
+// bytes are unchanged). A weak tag on an unencoded response is returned
+// untouched, so ifMatch treats it as the mismatch it is.
+function sectionedEtagForWrite(etag, contentEncoding) {
+  if (!etag || typeof etag !== 'string' || !etag.startsWith('W/')) return etag;
+  const enc = contentEncoding ? String(contentEncoding).trim().toLowerCase() : '';
+  if (enc && enc !== 'identity') return etag.slice(2);
+  return etag;
+}
+
 // Fresh read of a sectioned cache blob. Returns { found, data, etag }:
 // data is the unwrapped cacheData ({sections, section_meta, ...}) or
 // null; etag is the ETag header of the response that delivered the
-// content. Throws on a non-ok response (callers decide what a failed
-// read means); a missing blob is { found:false }.
+// content, normalized per sectionedEtagForWrite. Throws on a non-ok
+// response (callers decide what a failed read means); a missing blob
+// is { found:false }.
 async function readSectionedBlob(cacheKey) {
   const { blobs } = await list({ prefix: 'twize/' + cacheKey + '.json' });
   if (!blobs || !blobs.length) return { found: false, data: null, etag: null };
   const blob = blobs[0];
   const res = await fetch(freshSectionedUrl(blob), { cache: 'no-store' });
   if (res && res.ok === false) throw new Error('readSectionedBlob: HTTP ' + res.status + ' for ' + cacheKey);
-  const etag = (res && res.headers && typeof res.headers.get === 'function') ? res.headers.get('etag') : null;
+  const headers = (res && res.headers && typeof res.headers.get === 'function') ? res.headers : null;
+  const etag = sectionedEtagForWrite(headers ? headers.get('etag') : null, headers ? headers.get('content-encoding') : null);
   const raw = await res.json();
   const data = (raw && raw.data && raw.data.sections) ? raw.data : raw;
   return { found: true, data, etag };
