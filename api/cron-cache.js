@@ -557,7 +557,17 @@ function isValidParkHoursMap(value) {
 // ==== PARK HOURS NORMALIZE END ====
 async function isFresh(key) {
   try {
-    const {blobs} = await list({prefix:'twize/'+key});
+    // Exact-key prefix (Dec 2026, msg 284 follow-on): the loose prefix
+    // 'twize/'+key also matches LONGER keys -- 'park_intel' matched
+    // park_intel_dl_stable/_dynamic and 'dining_intel' matched
+    // dining_intel_dl -- and the sort below then read the NEWEST of
+    // those, so the legacy keys' freshness was judged from the
+    // sectioned blobs' envelope ts. That masking is what let the
+    // no-op fanout flush (removed under ruling (a)) stand in for
+    // these keys being fresh: with the flush gone, the sweep judged
+    // park_intel stale from a sectioned blob's missing ts. Read the
+    // key's OWN blob, the way every other reader in this file does.
+    const {blobs} = await list({prefix:'twize/'+key+'.json'});
     if(!blobs||!blobs.length) return false;
     const blob = blobs.sort((a,b)=>new Date(b.uploadedAt)-new Date(a.uploadedAt))[0];
     const fetchUrl = blob.downloadUrl||blob.url;
@@ -627,6 +637,98 @@ async function blobStore(key, cacheData) {
     access:'public', addRandomSuffix:false, contentType:'application/json', allowOverwrite:true
   });
   return blob.url;
+}
+
+// ==== CONDITIONAL SECTIONED WRITES (Dec 2026; Claude msg 284) ====
+// The Dec 18, 2026 diagnostic (dining-closures-clobber-diagnostic.md)
+// proved the Thursday single-section builds and the daily sweep were
+// silently overwriting each other: every writer of a sectioned park_intel
+// blob did read-modify-write against the CDN-cached blob URL, and a stale
+// read written back dropped sections other runs had landed (DINING_CLOSURES
+// lost its Dec 3, Dec 10 and Dec 17 builds that way while its verdicts
+// said ok). The ruling's fix, applied to EVERY writer of either park_intel
+// blob (buildSingleSection writeThrough AND buildAllSections' flush):
+//  - read fresh: a cache-busted downloadUrl, so a retry can reach origin;
+//  - take the ETag from the SAME response that delivered the content
+//    (never from a separate list()/head() call -- stale content paired
+//    with a fresh ETag would pass the check and clobber anyway);
+//  - merge only the sections this run built, and write with ifMatch on
+//    that ETag (the #191 counter pattern): if the store has moved since
+//    the read, the write fails instead of landing a stale base;
+//  - on a precondition conflict, re-read and re-merge, bounded at
+//    SECTION_WRITE_ATTEMPTS; after the bound, the affected sections are
+//    recorded FAILED in the verdict store, never ok.
+// If a content response carries no ETag at all (never observed against
+// the real store -- its responses carry one, verified Dec 18, 2026), the
+// write degrades to the pre-fix unconditional form rather than pairing
+// the content with an ETag from any other source.
+const SECTION_WRITE_ATTEMPTS = 3;
+
+// The fresh read is downloadUrl + '?t=<unique>' (the house pattern in
+// api/blog-auth.js and friends), measured against this store on
+// Dec 18, 2026: the plain blob URL and the downloadUrl are both
+// CDN-cached (max-age=2592000; observed Age > 21000s), arbitrary
+// query params on the plain URL are IGNORED by the cache key (a
+// naive url+'?t=' bust does nothing), request no-cache headers are
+// ignored too, and '?download=1&cb=<unique>' (well-formed) is a HIT.
+// Appending '?t=<unique>' to the downloadUrl -- a SECOND '?', which
+// corrupts the download param's value into a different cache variant
+// -- is a MISS every time and fills from origin. The mechanism is
+// accidental-looking; do not "fix" the URL shape or the bust is lost.
+// Freshness is a retry aid only: correctness never relies on it, the
+// ETag check below is what a stale read cannot pass.
+function freshSectionedUrl(blob) {
+  const base = blob.downloadUrl || ((blob.url || '') + '?download=1');
+  return base + '?t=' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+}
+
+function emptySectionedCache(cacheKey) {
+  const isStableCache = cacheKey.includes('stable');
+  return {
+    built_at: new Date().toISOString(),
+    park: 'Disneyland',
+    cache_type: isStableCache ? 'stable' : 'dynamic',
+    trip_code: isStableCache ? null : 'BCDIS2026',
+    sections: {},
+    section_meta: {}
+  };
+}
+
+// Fresh read of a sectioned cache blob. Returns { found, data, etag }:
+// data is the unwrapped cacheData ({sections, section_meta, ...}) or
+// null; etag is the ETag header of the response that delivered the
+// content. Throws on a non-ok response (callers decide what a failed
+// read means); a missing blob is { found:false }.
+async function readSectionedBlob(cacheKey) {
+  const { blobs } = await list({ prefix: 'twize/' + cacheKey + '.json' });
+  if (!blobs || !blobs.length) return { found: false, data: null, etag: null };
+  const blob = blobs[0];
+  const res = await fetch(freshSectionedUrl(blob), { cache: 'no-store' });
+  if (res && res.ok === false) throw new Error('readSectionedBlob: HTTP ' + res.status + ' for ' + cacheKey);
+  const etag = (res && res.headers && typeof res.headers.get === 'function') ? res.headers.get('etag') : null;
+  const raw = await res.json();
+  const data = (raw && raw.data && raw.data.sections) ? raw.data : raw;
+  return { found: true, data, etag };
+}
+
+// Conditional counterpart of blobStore for sectioned blobs. With an
+// ETag, the write lands only if the store still holds the version the
+// merge was computed from. With no base blob (etag null AND not found),
+// create-only, so a concurrent first write is never silently
+// overwritten (#191's counter rule). With a base blob but no ETag on
+// its content response, degrade to the unconditional form (see the
+// block comment above).
+async function blobStoreConditional(key, cacheData, etag, found) {
+  const payload = { data: cacheData, ts: Date.now() };
+  const opts = { access: 'public', addRandomSuffix: false, contentType: 'application/json', allowOverwrite: true };
+  if (etag) opts.ifMatch = etag;
+  else if (!found) opts.allowOverwrite = false;
+  const blob = await put('twize/' + key + '.json', JSON.stringify(payload), opts);
+  return blob.url;
+}
+
+function writeConflictError(cacheKey, what) {
+  return new Error('write-conflict: ' + what + ' on ' + cacheKey + ' could not land after ' + SECTION_WRITE_ATTEMPTS + ' attempts');
 }
 
 // ==== CACHE VERDICT STORE (write-once records) START ====
@@ -1746,33 +1848,28 @@ async function buildSingleSection(cacheKey, sectionName, apiKey, opts) {
     return { section: sectionName, length: text.length, sectionData, sample: _sample, counts: _counts };
   }
 
-  // Read existing blob to merge
-  let existingCache = null;
-  try {
-    const {blobs} = await list({prefix:'twize/'+cacheKey+'.json'});
-    if(blobs&&blobs.length) {
-      const blob = blobs[0];
-      const fetchUrl = blob.downloadUrl||blob.url;
-      const raw = await (await fetch(fetchUrl)).json();
-      // Handle both blob shapes: {data:{sections,...}, ts} and {sections,...}
-      existingCache = (raw && raw.data && raw.data.sections) ? raw.data : raw;
-    }
-  } catch(e) { console.log('No existing cache, starting fresh'); }
+  // Conditional read-merge-write (msg 284; see CONDITIONAL SECTIONED
+  // WRITES above): read the current copy fresh together with its ETag,
+  // merge ONLY this section, write with ifMatch on that ETag. A
+  // precondition conflict re-reads and re-merges; after the bound the
+  // section is recorded FAILED and the build throws -- a lost write
+  // must never again sit under an ok verdict.
+  let landedCache = null;
+  let lastWriteError = null;
+  for (let attempt = 0; attempt < SECTION_WRITE_ATTEMPTS; attempt++) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 10 + Math.floor(Math.random() * 50)));
+    let existingCache = null, baseEtag = null, baseFound = false;
+    try {
+      const fresh = await readSectionedBlob(cacheKey);
+      baseFound = fresh.found; existingCache = fresh.data; baseEtag = fresh.etag;
+    } catch(e) { console.log('No existing cache, starting fresh'); }
 
-  const isStableCache = cacheKey.includes('stable');
-  const cacheData = existingCache || {
-    built_at:new Date().toISOString(),
-    park:'Disneyland',
-    cache_type: isStableCache ? 'stable' : 'dynamic',
-    trip_code: isStableCache ? null : 'BCDIS2026',
-    sections:{},
-    section_meta:{}
-  };
+    const cacheData = existingCache || emptySectionedCache(cacheKey);
 
-  if(!cacheData.sections) cacheData.sections={};
-  if(!cacheData.section_meta) cacheData.section_meta={};
+    if(!cacheData.sections) cacheData.sections={};
+    if(!cacheData.section_meta) cacheData.section_meta={};
 
-  cacheData.sections[sectionName] = sectionData;
+    cacheData.sections[sectionName] = sectionData;
 
   // SHOWS: verified summer-2026 literal -- injected on every dynamic-blob write.
   // Update this literal (not the code) when the seasonal lineup changes.
@@ -1789,18 +1886,32 @@ async function buildSingleSection(cacheKey, sectionName, apiKey, opts) {
       "fireworksRule": { "summerNightlyStart": "2026-05-22", "summerNightlyEnd": "2026-08-09" }
     };
   }
-  cacheData.section_meta[sectionName] = {built:true, length:text.length, built_at:new Date().toISOString()};
-  cacheData.last_section_built = sectionName;
-  cacheData.last_updated = new Date().toISOString();
-  cacheData.sections_built = Object.values(cacheData.section_meta).filter(m=>m.built).length;
+    cacheData.section_meta[sectionName] = {built:true, length:text.length, built_at:new Date().toISOString()};
+    cacheData.last_section_built = sectionName;
+    cacheData.last_updated = new Date().toISOString();
+    cacheData.sections_built = Object.values(cacheData.section_meta).filter(m=>m.built).length;
 
-  await blobStore(cacheKey, cacheData);
+    try {
+      await blobStoreConditional(cacheKey, cacheData, baseEtag, baseFound);
+      landedCache = cacheData;
+      break;
+    } catch(e) {
+      lastWriteError = e;
+      if (isPreconditionFailed(e)) continue; // store moved since our read: re-read, re-merge
+      if (!baseFound) continue; // create-only lost a race with a concurrent first write: re-read, re-merge
+      throw e;
+    }
+  }
+  if (!landedCache) {
+    await recordCacheVerdict({ key: cacheKey, section: sectionName, via: 'section', outcome: 'fail', error: String((lastWriteError && lastWriteError.message) || 'write-conflict').slice(0, 1200), bytes: JSON.stringify(sectionData).length, webSearchRequests: lastCallSearches() });
+    throw writeConflictError(cacheKey, 'section ' + sectionName);
+  }
 
   await recordCacheVerdict({ key: cacheKey, section: sectionName, via: 'section', outcome: sectionDataIsEmpty(sectionData) ? 'empty-output' : 'ok', bytes: JSON.stringify(sectionData).length, webSearchRequests: lastCallSearches(), carriedForward: sectionName === 'CATALOG' ? lastCatalogCarriedForward : null, agedOut: sectionName === 'CATALOG' ? lastCatalogAgedOut : null });
   return {
     section:sectionName,
     length:text.length,
-    sections_built:cacheData.sections_built,
+    sections_built:landedCache.sections_built,
     sample: (typeof sectionData === 'string' ? sectionData : JSON.stringify(sectionData)).substring(0,400)
   };
 }
@@ -2168,11 +2279,8 @@ export async function buildAllSections(cacheKey, apiKey, opts) {
   // mid-loop, so a stale CDN read cannot drop previously-written sections.
   let cacheData = null;
   try {
-    const { blobs } = await list({ prefix: 'twize/' + cacheKey + '.json' });
-    if (blobs && blobs.length) {
-      const raw = await (await fetch(blobs[0].downloadUrl || blobs[0].url)).json();
-      cacheData = (raw && raw.data && raw.data.sections) ? raw.data : raw;
-    }
+    const fresh = await readSectionedBlob(cacheKey);
+    if (fresh.found) cacheData = fresh.data;
   } catch (e) { console.log('[cron-cache] buildAllSections: no existing blob for ' + cacheKey + ', building all sections'); }
   cacheData = cacheData || {
     built_at: new Date().toISOString(),
@@ -2247,23 +2355,75 @@ export async function buildAllSections(cacheKey, apiKey, opts) {
     return !(age >= 0) || age > expiryMs;
   };
 
-  const flush = async () => {
-    // SHOWS: verified summer-2026 literal -- injected on every dynamic-blob write.
-    // DL-only: never inject Disneyland entertainment into the WDW blob.
-    if (!cacheKey.includes('stable') && !cacheKey.includes('_wdw_')) {
-      cacheData.sections.SHOWS = {
-        "shows": [
-          { "name": "World of Color - Happiness!", "park": "DCA", "type": "spectacular", "showtimes": ["9:00 PM"] },
-          { "name": "Fantasmic!",                  "park": "DL",  "type": "spectacular", "showtimes": ["9:00 PM", "10:30 PM"] },
-          { "name": "Wondrous Journeys",           "park": "DL",  "type": "fireworks",   "showtimes": ["9:35 PM"] },
-          { "name": "Paint the Night Parade",      "park": "DL",  "type": "parade",      "showtimes": ["8:45 PM"] }
-        ],
-        "fireworksRule": { "summerNightlyStart": "2026-05-22", "summerNightlyEnd": "2026-08-09" }
-      };
+  // Sections built by THIS run and not yet landed in the store, with
+  // the meta entries computed for them. flush() merges ONLY these onto
+  // a fresh read and writes conditionally (msg 284): the in-memory
+  // cacheData is the staleness-decision base, never the write base, so
+  // a fanout (above all the daily sweep's) can no longer resurrect a
+  // stale base over sections other runs landed after this run started.
+  const pendingBuilt = new Map();
+  let flushFailedNames = [];
+
+  const flush = async (isFinal) => {
+    if (!pendingBuilt.size) {
+      // Ruling (a): a run that built nothing writes nothing -- no
+      // write, and no last_updated re-stamp claiming freshness that
+      // is not there.
+      return;
     }
-    cacheData.last_updated = new Date().toISOString();
-    cacheData.sections_built = Object.values(cacheData.section_meta).filter(m => m && m.built).length;
-    await blobStore(cacheKey, cacheData);
+    let lastErr = null;
+    for (let attempt = 0; attempt < SECTION_WRITE_ATTEMPTS; attempt++) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 10 + Math.floor(Math.random() * 50)));
+      let base = null, baseEtag = null, baseFound = false;
+      try {
+        const fresh = await readSectionedBlob(cacheKey);
+        baseFound = fresh.found; base = fresh.data; baseEtag = fresh.etag;
+      } catch (e) { lastErr = e; continue; }
+      const out = base || emptySectionedCache(cacheKey);
+      if (!out.sections) out.sections = {};
+      if (!out.section_meta) out.section_meta = {};
+      let lastBuilt = null;
+      for (const [name, entry] of pendingBuilt) {
+        out.sections[name] = entry.sectionData;
+        out.section_meta[name] = entry.metaEntry;
+        lastBuilt = name;
+      }
+      // SHOWS: verified summer-2026 literal -- injected on every dynamic-blob write.
+      // DL-only: never inject Disneyland entertainment into the WDW blob.
+      if (!cacheKey.includes('stable') && !cacheKey.includes('_wdw_')) {
+        out.sections.SHOWS = {
+          "shows": [
+            { "name": "World of Color - Happiness!", "park": "DCA", "type": "spectacular", "showtimes": ["9:00 PM"] },
+            { "name": "Fantasmic!",                  "park": "DL",  "type": "spectacular", "showtimes": ["9:00 PM", "10:30 PM"] },
+            { "name": "Wondrous Journeys",           "park": "DL",  "type": "fireworks",   "showtimes": ["9:35 PM"] },
+            { "name": "Paint the Night Parade",      "park": "DL",  "type": "parade",      "showtimes": ["8:45 PM"] }
+          ],
+          "fireworksRule": { "summerNightlyStart": "2026-05-22", "summerNightlyEnd": "2026-08-09" }
+        };
+      }
+      out.last_section_built = lastBuilt;
+      out.last_updated = new Date().toISOString();
+      out.sections_built = Object.values(out.section_meta).filter(m => m && m.built).length;
+      try {
+        await blobStoreConditional(cacheKey, out, baseEtag, baseFound);
+        // Sync the in-memory base with what landed (in place, so the
+        // captured `meta` reference stays valid) -- later staleness
+        // reads in this run then see this run's own writes.
+        Object.assign(cacheData.sections, out.sections);
+        for (const [k, v] of Object.entries(out.section_meta)) meta[k] = v;
+        cacheData.last_section_built = out.last_section_built;
+        cacheData.last_updated = out.last_updated;
+        cacheData.sections_built = out.sections_built;
+        pendingBuilt.clear();
+        return;
+      } catch (e) {
+        lastErr = e;
+        if (isPreconditionFailed(e) || !baseFound) continue; // re-read, re-merge
+        throw e;
+      }
+    }
+    console.error('[cron-cache] buildAllSections: conditional write could not land for ' + cacheKey + ': ' + (lastErr && lastErr.message));
+    if (isFinal) flushFailedNames = Array.from(pendingBuilt.keys());
   };
 
   const results = [], errors = [], skipped = [];
@@ -2290,16 +2450,28 @@ export async function buildAllSections(cacheKey, apiKey, opts) {
       // (Nov 3, 2026; Claude msg 202 E).
       if (r.counts) { meta[name].attractions = r.counts.attractions; meta[name].venues = r.counts.venues; meta[name].length = JSON.stringify(r.sectionData).length; }
       cacheData.last_section_built = name;
+      pendingBuilt.set(name, { sectionData: r.sectionData, metaEntry: { ...meta[name] } });
       results.push({ section: name });
       console.log('[cron-cache] buildAllSections: built ' + cacheKey + ' / ' + name);
-      if (++sinceFlush >= 2) { sinceFlush = 0; await flush(); }
+      if (++sinceFlush >= 2) { sinceFlush = 0; await flush(false); }
     } catch (e) {
       console.error('[cron-cache] buildAllSections: section FAILED ' + cacheKey + ' / ' + name + ': ' + e.message);
       await recordCacheVerdict({ key: cacheKey, section: name, via: 'fanout', outcome: 'fail', error: e.message });
       errors.push({ section: name, error: e.message });
     }
   }
-  await flush();
+  await flush(true);
+  if (flushFailedNames.length) {
+    // Built but never landed: the run's record for these sections is
+    // the FAIL verdict written here (it post-dates the build-time ok),
+    // and they count as failures, not builds (msg 284).
+    for (const name of flushFailedNames) {
+      await recordCacheVerdict({ key: cacheKey, section: name, via: 'fanout', outcome: 'fail', error: 'write-conflict: conditional write could not land after ' + SECTION_WRITE_ATTEMPTS + ' attempts' });
+      const ri = results.findIndex(r => r.section === name);
+      if (ri >= 0) results.splice(ri, 1);
+      errors.push({ section: name, error: 'write-conflict' });
+    }
+  }
 
   const doneSet = {};
   results.forEach(r => { doneSet[r.section] = true; });
