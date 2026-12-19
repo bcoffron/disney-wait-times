@@ -418,7 +418,15 @@ function seedFreshWorld(opts) {
   const now = Date.now();
   const freshMeta = { built: true, length: 10, built_at: new Date(now).toISOString(), expires_at: new Date(now + 30 * 86400000).toISOString() };
   const dSections = {}, dMeta = {};
-  for (const n of ['CURRENT_CLOSURES', 'CLOSURES', 'DINING_CLOSURES', 'SPECIAL_EVENTS', 'CURRENT_LL_PRICING', 'TRIP_CONTEXT']) { dSections[n] = 'x'; dMeta[n] = { ...freshMeta }; }
+  for (const n of ['CURRENT_CLOSURES', 'CLOSURES', 'DINING_CLOSURES', 'SPECIAL_EVENTS', 'CURRENT_LL_PRICING', 'TRIP_CONTEXT']) {
+    dSections[n] = 'x';
+    // dynStaleSection: one dynamic section stale BY AGE (built 40 days
+    // ago, no expires_at against the 30-day dynamic expiry), no verdict
+    // history -- the pre-288 sweep behavior case.
+    dMeta[n] = (o.dynStaleSection === n)
+      ? { built: true, length: 10, built_at: new Date(now - 40 * 86400000).toISOString() }
+      : { ...freshMeta };
+  }
   seed('twize/park_intel_dl_dynamic.json', { sections: dSections, section_meta: dMeta });
   const sSections = {}, sMeta = {};
   for (const n of ['LAND_MAP', 'WAIT_PATTERNS', 'CROWD_FLOW', 'ROPE_DROP_STRATEGY', 'LIGHTNING_LANE_STRATEGY', 'WALKING_ROUTES', 'DINING_TIMING', 'SHOW_AND_ENTERTAINMENT', 'FAMILY_AND_ACCESSIBILITY', 'PHOTO_AND_EXPERIENCE', 'PARK_HOP_STRATEGY', 'WEATHER_AND_COMFORT', 'PARK_SERVICES', 'CATALOG']) { sSections[n] = 'x'; sMeta[n] = { ...freshMeta }; }
@@ -445,6 +453,24 @@ function seedFreshWorld(opts) {
     const today = new Date().toISOString().slice(0, 10);
     seed('twize/verdicts/' + today + '/park_intel_dl_stable/live-run/000-start.json',
       { type: 'start', ts: new Date(now).toISOString(), runId: 'live-run', leg: 'park_intel_dl_stable', mode: 'primary', key: 'park_intel_dl_stable' });
+  }
+  if (o.dynSectionFail || o.dynSectionFailThenOk) {
+    // A recorded verdict history for one dynamic section (msg 288): the
+    // section itself stays fresh by age above; only its verdicts vary.
+    // uploadedAt is pinned explicitly per record -- the verdict readers
+    // order by it, and "latest" must not ride on same-millisecond seeds.
+    const section = o.dynSectionFail || o.dynSectionFailThenOk;
+    const today = new Date().toISOString().slice(0, 10);
+    const failPath = 'twize/verdicts/' + today + '/park_intel_dl_dynamic/earlier-run/001-section-' + section + '.json';
+    seed(failPath,
+      { type: 'verdict', ts: new Date(now - 2 * 3600000).toISOString(), runId: 'earlier-run', leg: 'park_intel_dl_dynamic', mode: 'primary', catchUp: false, key: 'park_intel_dl_dynamic', section, via: 'fanout', outcome: 'fail', error: 'write-conflict: conditional write could not land after 3 attempts' });
+    globalThis.__blobState.blobs.get(failPath).uploadedAt = new Date(now - 2 * 3600000).toISOString();
+    if (o.dynSectionFailThenOk) {
+      const okPath = 'twize/verdicts/' + today + '/park_intel_dl_dynamic/later-run/001-section-' + section + '.json';
+      seed(okPath,
+        { type: 'verdict', ts: new Date(now - 3600000).toISOString(), runId: 'later-run', leg: 'park_intel_dl_dynamic', mode: 'primary', catchUp: false, key: 'park_intel_dl_dynamic', section, via: 'fanout', outcome: 'ok', bytes: 123 });
+      globalThis.__blobState.blobs.get(okPath).uploadedAt = new Date(now - 3600000).toISOString();
+    }
   }
 }
 
@@ -473,6 +499,66 @@ test('sweep: skips an in-flight leg, heals stale + recorded-failure keys, marks 
   const start = allRecords().find((r) => r.kind === 'start' && r.leg === 'sweep');
   assert.ok(start, 'the sweep run wrote its own start record');
   assert.equal(start.rec.mode, 'sweep');
+});
+
+// ---- sweep: fanout recorded-failure retry (Claude msg 288) ------------------
+// A fanout section whose LATEST recorded verdict is a failure counts as
+// stale on the sweep even when fresh by age -- the legacy loop has
+// always retried whole keys this way, but buildAllSections gated
+// sections on age/expires_at alone, so CLOSURES and DINING_CLOSURES
+// recorded FAIL on Dec 18, 2026 and the Dec 19 sweep skipped both as
+// fresh. Case (i) fails on the pre-288 code; (ii) and (iii) are the
+// guards that the retry reads only the latest verdict and leaves
+// stale-by-age behavior untouched.
+
+test('sweep fanout retry (i): fresh-by-age section whose latest verdict is fail is rebuilt', async () => {
+  const closuresJson = JSON.stringify([{ name: 'Rebuilt Closure', park: 'DL', land: 'Testland', status: 'closed_for_refurbishment', closeDate: null, reopenDate: null, reopenConfidence: 'unknown', note: 'rebuilt by the sweep after a recorded failure' }]);
+  reset([textResp(closuresJson)]);
+  seedFreshWorld({ dynSectionFail: 'CLOSURES' });
+  const res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  const fan = res.body.sweep.fanout.park_intel_dl_dynamic;
+  assert.equal(fan.built, 1, 'exactly the recorded-failure section rebuilt: ' + JSON.stringify(fan));
+  assert.equal(fan.failed, 0, JSON.stringify(fan));
+  assert.equal(anthropicRequests.length, 1, 'one build, one model call');
+  const dyn = stored('twize/park_intel_dl_dynamic.json');
+  const data = dyn.data && dyn.data.sections ? dyn.data : dyn;
+  assert.equal(data.sections.CLOSURES[0].name, 'Rebuilt Closure', 'the rebuild landed in the blob');
+  // The heal is recorded as a catch-up ok, so the NEXT sweep's latest
+  // verdict for the section is this ok and the retry clears itself.
+  const heal = allRecords().find((r) => r.rec.type === 'verdict' && r.rec.key === 'park_intel_dl_dynamic' && r.rec.section === 'CLOSURES' && r.rec.outcome === 'ok' && r.rec.mode === 'sweep');
+  assert.ok(heal, 'the sweep heal recorded an ok verdict for the section');
+  assert.equal(heal.rec.catchUp, true);
+});
+
+test('sweep fanout retry (ii): a failure followed by a later ok is NOT rebuilt', async () => {
+  reset([]);
+  seedFreshWorld({ dynSectionFailThenOk: 'CLOSURES' });
+  const res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  const fan = res.body.sweep.fanout.park_intel_dl_dynamic;
+  assert.equal(fan.built, 0, 'only the latest verdict counts -- the later ok cleared the failure');
+  assert.equal(anthropicRequests.length, 0, 'no build, no model call');
+  const dyn = stored('twize/park_intel_dl_dynamic.json');
+  const data = dyn.data && dyn.data.sections ? dyn.data : dyn;
+  assert.equal(data.sections.CLOSURES, 'x', 'section content untouched');
+});
+
+test('sweep fanout retry (iii): stale-by-age with no failure history behaves as before', async () => {
+  reset([textResp()]);
+  seedFreshWorld({ dynStaleSection: 'SPECIAL_EVENTS' });
+  const res = mockRes();
+  await handler({ method: 'GET', headers: AUTH, query: { sweep: '1' } }, res);
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  const fan = res.body.sweep.fanout.park_intel_dl_dynamic;
+  assert.equal(fan.built, 1, 'the stale-by-age section rebuilt, as before: ' + JSON.stringify(fan));
+  assert.equal(fan.failed, 0, JSON.stringify(fan));
+  assert.equal(anthropicRequests.length, 1, 'one build, one model call');
+  const dyn = stored('twize/park_intel_dl_dynamic.json');
+  const data = dyn.data && dyn.data.sections ? dyn.data : dyn;
+  assert.ok(String(data.sections.SPECIAL_EVENTS).includes('Stubbed build output'), 'the rebuilt content landed');
 });
 
 test('sweep retention: only verdict records older than 30 days are deleted', async () => {

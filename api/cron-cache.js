@@ -2377,6 +2377,21 @@ export async function buildAllSections(cacheKey, apiKey, opts) {
   });
   const isStale = (name) => {
     if (opts.force) return true;
+    // Recorded-failure retry (Dec 2026; Claude msg 288): in sweep mode a
+    // section whose LATEST recorded verdict is a failure counts as stale
+    // even when fresh by age -- the same rule the sweep's legacy loop
+    // applies to whole keys via latestKeyVerdict, fed here by the
+    // latestSectionOutcomes read above. Without it, a fanout section
+    // that fails inside its freshness window waits out the window (or
+    // its expires_at) for a retry: CLOSURES and DINING_CLOSURES
+    // recorded FAIL on Dec 18, 2026 and the Dec 19 sweep skipped both
+    // as fresh. Only the latest verdict counts -- a later ok clears it,
+    // because latestSectionOutcomes keeps the newest record per
+    // section. A section that keeps failing records a fresh failure
+    // every sweep: that is signal, not noise, so there is deliberately
+    // no back-off or suppression here (the sort above still deprioritizes
+    // failed sections within the run; the sweep makes one attempt each).
+    if (opts.sweep && (lastOutcome[name] === 'fail' || lastOutcome[name] === 'empty-output')) return true;
     const m = meta[name];
     // Staggered expiry (Nov 3, 2026; Claude msg 202): each rebuild stamps
     // its own expires_at, randomized within the window, so sections built
