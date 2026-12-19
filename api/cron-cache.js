@@ -116,7 +116,7 @@ const WDW_BUILDS_ENABLED = false;
 function isWdwBuildKey(key) { return typeof key === 'string' && key.includes('_wdw_'); }
 
 const LEGACY_PROMPTS = {
-  park_intel:{system:'Disneyland expert. 2024-2026 only.',user:'Search TouringPlans AllEars MiceChat 2025-2026 for current Disneyland rope drop strategy, Lightning Lane Multi Pass order, peak-season crowds, top 10 tips, best times per land. Dense actionable guide.',maxTokens:1500},
+  park_intel:{system:'Disneyland expert. 2024-2026 only.',user:'Search TouringPlans AllEars MiceChat 2025-2026 for current Disneyland rope drop strategy, Lightning Lane Multi Pass order, peak-season crowds, top 10 tips, best times per land. Dense actionable guide.',maxTokens:16000},
   // dining_intel ceiling (Dec 2026): was 1500 -- the Dec 1, 2026 build
   // burned the whole budget on searches + thinking and emitted 0 chars
   // (stop_reason=max_tokens, recorded fail), the same failure events_intel
