@@ -1752,6 +1752,20 @@ function resolveSectionPrompt(promptMap, cacheKey, sectionName) {
   if (cacheKey.includes('_wdw_')) return promptMap[sectionName + '_WDW'] || null;
   return promptMap[sectionName] || null;
 }
+
+// The builder's section list for a sectioned key, derived from the prompt
+// maps in exactly the way buildAllSections iterates them (resort-aware:
+// _WDW prompt variants are never sections; a _wdw_ key builds only sections
+// carrying a _WDW variant). Exported so api/cache-health.js derives its
+// checked list from HERE (Dec 19, 2026; Claude reply to msg 289: "derive
+// cache-health's section list from the builder's list, so the next section
+// added can't be missed"). The health endpoint used to keep a hand-copied
+// list; the copy silently missed PARK_SERVICES and DINING_CLOSURES, which
+// were built but never health-checked.
+export function builderSectionNames(cacheKey) {
+  const promptMap = cacheKey.includes('stable') ? STABLE_SECTION_PROMPTS : DYNAMIC_SECTION_PROMPTS;
+  return Object.keys(promptMap).filter((n) => resolveSectionPrompt(promptMap, cacheKey, n));
+}
 function authorityForKey(cacheKey) {
   return cacheKey.includes('_wdw_') ? SOURCE_AUTHORITY_WDW : SOURCE_AUTHORITY;
 }
@@ -2304,10 +2318,9 @@ export async function buildAllSections(cacheKey, apiKey, opts) {
   const t0 = Date.now();
   const TIME_BUDGET_MS = (typeof opts.timeBudgetMs === 'number') ? opts.timeBudgetMs : 240000;
   const isStable = cacheKey.includes('stable');
-  const promptMap = isStable ? STABLE_SECTION_PROMPTS : DYNAMIC_SECTION_PROMPTS;
-  // Resort-aware: _WDW prompt variants are never iterated as sections, and _wdw_
-  // keys skip sections with no WDW variant (honest gap, never DL content).
-  const sectionNames = Object.keys(promptMap).filter((n) => resolveSectionPrompt(promptMap, cacheKey, n));
+  // The one derivation of the builder's section list (builderSectionNames,
+  // above) -- cache-health checks exactly this list.
+  const sectionNames = builderSectionNames(cacheKey);
   const expiryMs = (EXPIRY_DAYS[cacheKey] || 30) * 86400000;
 
   // Single read at invocation start. All merges happen against this in-memory

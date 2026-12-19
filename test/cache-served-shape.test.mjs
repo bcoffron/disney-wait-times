@@ -79,11 +79,13 @@ function parseNameList(src, marker) {
 
 // The fixture's section sets come from the BUILDER's own definitions
 // (cron-cache's prompt maps, DL keys only) -- the strongest contract on
-// what the server serves. cache-health's lists are cross-checked
-// against them below: health is a subset today, and it omits
-// PARK_SERVICES, which the builder builds and two consumers read
-// (a pre-existing health-list gap, recorded in the audit -- not
-// silently absorbed here).
+// what the server serves. cache-health's lists are pinned EQUAL to
+// them below: since the msg 289 derivation (Dec 19, 2026), health
+// derives its checked lists from the builder's prompt maps via
+// builderSectionNames, so the equality is structural -- the pin exists
+// so a future hand-copied list fails here instead of silently omitting
+// a section again (the copied list missed PARK_SERVICES and
+// DINING_CLOSURES; see test/cache-health-sections.test.mjs).
 const cronSrc = readSrc('api/cron-cache.js');
 function builderNames(regionStart, regionEnd) {
   const seg = cronSrc.slice(cronSrc.indexOf(regionStart), regionEnd ? cronSrc.indexOf(regionEnd) : undefined);
@@ -97,13 +99,14 @@ const DYNAMIC_NAMES = [...new Set([
   'SHOWS', // synthesized by cron-cache on every dynamic write (asserted below)
 ])];
 assert.ok(cronSrc.includes('sections.SHOWS = {'), 'cron-cache synthesizes SHOWS on write');
-const healthSrc = readSrc('api/cache-health.js');
-for (const n of parseNameList(healthSrc, 'const STABLE_SECTIONS')) {
-  assert.ok(STABLE_NAMES.includes(n), 'health-contract stable name is builder-built: ' + n);
-}
-for (const n of parseNameList(healthSrc, 'const DYNAMIC_SECTIONS')) {
-  assert.ok(DYNAMIC_NAMES.includes(n), 'health-contract dynamic name is builder-built: ' + n);
-}
+process.env.CRON_SECRET = process.env.CRON_SECRET || 'test-secret';
+process.env.ADMIN_KEY = process.env.ADMIN_KEY || 'test-admin';
+process.env.ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || 'test-key';
+const healthMod = await import('../api/cache-health.js');
+assert.deepEqual(healthMod.STABLE_SECTIONS, STABLE_NAMES,
+  'cache-health stable list is the builder list');
+assert.deepEqual(healthMod.DYNAMIC_SECTIONS, DYNAMIC_NAMES.filter((n) => n !== 'SHOWS'),
+  'cache-health dynamic list is the builder list (SHOWS is synthesized on write, not built)');
 
 // What each server consumer asks for, parsed from its own source.
 const aiSrc = readSrc('api/ai.js');
