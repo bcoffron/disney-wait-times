@@ -19,12 +19,12 @@
 //   - The suite fails whenever an accessor path for a section the
 //     server contracts to serve resolves to undefined.
 //
-// STOP-CONDITION MARKER: the hint itself is NOT fixed by this change.
-// Its expected per-ride entry structure (a flat block->minutes map over
-// 7 blocks) no longer exists -- the section is nested by crowd level
-// over 5 blocks (see tpcp-cache-watch/served-shape-audit.md). One test
-// below pins the hint's current inert state so the path cannot be
-// "fixed" quietly without the structure ruling Claude reserved.
+// The reroute return hint was the audit's one mismatch, held inert by
+// a stop-condition marker in this suite until Claude ruled on its
+// structure (msg 292, ruling on msg 289; Beau approved the build
+// Dec 19, 2026). The behavior tests at the bottom replace that marker:
+// the hint is extracted from app.html and run against the server's own
+// response, like every other client read here.
 //
 //   node --test test/cache-served-shape.test.mjs
 import { register } from 'node:module';
@@ -126,9 +126,34 @@ const CONSUMER_LISTS = [
 // writes ({data: <envelope>, ts}). Values are markers; structured
 // sections get structured markers like production carries.
 function sectionValue(name) {
-  if (name === 'WAIT_PATTERNS') return { 'Space Mountain': { moderate: { rope_drop: 20, midday: 45, afternoon: 40, evening: 30, late: 15 } } };
+  if (name === 'WAIT_PATTERNS') return {
+    // All three levels agree: shortest block is 'late' at every level.
+    'Space Mountain': {
+      light: { rope_drop: 25, midday: 50, afternoon: 45, evening: 30, late: 15 },
+      moderate: { rope_drop: 30, midday: 65, afternoon: 55, evening: 40, late: 20 },
+      heavy: { rope_drop: 40, midday: 85, afternoon: 70, evening: 55, late: 35 },
+    },
+    // Levels disagree on the shortest block (rope_drop / evening / late).
+    'Indiana Jones Adventure': {
+      light: { rope_drop: 10, midday: 60, afternoon: 55, evening: 40, late: 30 },
+      moderate: { rope_drop: 35, midday: 75, afternoon: 70, evening: 25, late: 45 },
+      heavy: { rope_drop: 50, midday: 95, afternoon: 90, evening: 60, late: 30 },
+    },
+    // Agreeing entry that the CATALOG fixture deliberately omits:
+    // matching goes through the catalog, so this ride gets no hint.
+    'Big Thunder Mountain Railroad': {
+      light: { rope_drop: 20, midday: 40, afternoon: 35, evening: 10, late: 25 },
+      moderate: { rope_drop: 25, midday: 55, afternoon: 45, evening: 15, late: 30 },
+      heavy: { rope_drop: 35, midday: 70, afternoon: 60, evening: 20, late: 40 },
+    },
+  };
   if (name === 'LAND_MAP') return { lands: { 'Main Street USA': { adjacent: [], attractions: [] } } };
-  if (name === 'CATALOG') return { attractions: [{ name: 'Space Mountain' }] };
+  if (name === 'CATALOG') return { attractions: [
+    { id: 'space_mountain', name: 'Space Mountain' },
+    { id: 'indiana_jones_adventure', name: 'Indiana Jones Adventure' },
+    // In the catalog but absent from the WAIT_PATTERNS fixture: no hint.
+    { id: 'matterhorn_bobsleds', name: 'Matterhorn Bobsleds' },
+  ] };
   if (name === 'SHOWS') return { shows: [{ name: 'FIXTURE SHOW' }] };
   if (name.endsWith('CLOSURES')) return [{ name: 'FIXTURE CLOSURE', dates: [] }];
   return 'FIXTURE TEXT FOR ' + name;
@@ -201,6 +226,13 @@ const pretripSrc = readSrc('pretrip.html');
 const ptServedSection = new Function(
   extractFn(pretripSrc, 'function ptServedSection') +
   '\nreturn ptServedSection;')();
+// The hint, extracted from app.html with the accessor it reads through.
+// wpReturnHint takes the served envelope as its stableCacheCtx global,
+// so the factory binds a fixture context per call: hintFor(ctx)(ride).
+const hintFor = new Function('stableCacheCtx',
+  extractFn(appSrc, 'function getServedSection') + '\n' +
+  extractFn(appSrc, 'function wpReturnHint') +
+  '\nreturn wpReturnHint;');
 
 // ------------------------------------------------------------
 test('server response: the handler serves the envelope; every contracted stable section resolves through the client accessor', async () => {
@@ -273,16 +305,63 @@ test('source pins: no hand-rolled .data.sections remains in the migrated consume
   assert.ok(pretripSrc.includes("ptServedSection(res && res.data, 'CATALOG')"), 'pretrip CATALOG read routes through its accessor');
 });
 
-test('STOP-CONDITION MARKER: the reroute hint remains in its current inert state pending the structure ruling', () => {
-  // If this assertion fails because someone changed the hint, the
-  // change must carry Claude's ruling on the crowd-level / block-map
-  // questions in the served-shape audit -- a path-only fix turns on a
-  // hint that would name the wrong block for every ride.
-  assert.ok(appSrc.includes('stableCacheCtx.WAIT_PATTERNS'),
-    'hint still reads the legacy top-level path (unfixed by design; see audit)');
+// ------------------------------------------------------------
+// The hint, built per Claude's msg-292 ruling (replacing this
+// suite's stop-condition marker, which pinned the hint inert while
+// its expected entry structure did not exist). Behavior contract:
+//   - reads WAIT_PATTERNS through getServedSection, off the server's
+//     own response -- never the top-level path that never existed;
+//   - renders ONLY when light, moderate and heavy all agree on the
+//     ride's shortest block; disagreement renders nothing;
+//   - states a fact in the section's block vocabulary ("Waits for X
+//     are typically shortest after 7 PM"), never an instruction;
+//   - rides match the section's keys through the CATALOG's canonical
+//     names; an unmatched ride gets no hint;
+//   - screen-only: the hint text is never fed to the AI prompt
+//     (/api/ai injects the WAIT_PATTERNS section itself).
+
+test('hint: renders the agreed block as a fact when all three crowd levels agree', async () => {
+  // The fixture entries really are crowd-level nested (the shape the
+  // old hint could not read at all):
   const wp = servedSection(STABLE_STORED, 'WAIT_PATTERNS');
   const entry = wp['Space Mountain'];
   assert.equal(typeof entry, 'object');
   assert.equal(entry.rope_drop, undefined, 'section entries are crowd-level nested, not flat block maps');
   assert.equal(typeof entry.moderate.midday, 'number', 'waits live one level down, under the crowd level');
+  const body = await runCacheGet('park_intel_dl_stable');
+  assert.equal(body.hit, true);
+  assert.equal(hintFor(body.data)('Space Mountain'),
+    ' Waits for Space Mountain are typically shortest after 7 PM.',
+    'all three levels agree on late (7PM+) -- the hint renders, in fact form');
+});
+
+test('hint: renders nothing when the crowd levels disagree', async () => {
+  const body = await runCacheGet('park_intel_dl_stable');
+  assert.equal(hintFor(body.data)('Indiana Jones Adventure'), '',
+    'light/moderate/heavy pick rope_drop/evening/late -- no level is chosen, so no hint');
+});
+
+test('hint: renders nothing for rides the catalog cannot place in the section', async () => {
+  const body = await runCacheGet('park_intel_dl_stable');
+  const hint = hintFor(body.data);
+  assert.equal(hint('Matterhorn Bobsleds'), '', 'in the catalog but absent from the section');
+  assert.equal(hint('Big Thunder Mountain Railroad'), '', 'in the section but absent from the catalog -- matching goes through the catalog');
+  assert.equal(hint('Not A Real Ride'), '', 'in neither the catalog nor the section');
+  assert.equal(hintFor({ sections: {} })('Space Mountain'), '', 'no sections served, no hint');
+  assert.equal(hintFor(null)('Space Mountain'), '', 'no cache at all, no hint');
+});
+
+test('hint: fact form only, read through the accessor, and never fed to the AI prompt', () => {
+  assert.ok(!appSrc.includes('stableCacheCtx.WAIT_PATTERNS'),
+    'the never-existent top-level read is gone');
+  assert.ok(appSrc.includes("getServedSection(stableCacheCtx,'WAIT_PATTERNS')"),
+    'the hint reads WAIT_PATTERNS through the client accessor');
+  assert.ok(appSrc.includes('are typically shortest'),
+    'the hint template states a fact');
+  assert.ok(!appSrc.includes('for shorter waits'),
+    'the old imperative template ("Return to X during ... for shorter waits") is gone');
+  assert.ok(!appSrc.includes('WAIT_PATTERNS suggest'),
+    'no "WAIT_PATTERNS suggest:" feed remains anywhere');
+  const promptHintLines = appSrc.split('\n').filter(l => l.includes('prompt_txt') && l.includes('returnHint'));
+  assert.deepEqual(promptHintLines, [], 'no AI prompt construction references the hint');
 });

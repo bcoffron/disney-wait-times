@@ -5653,6 +5653,56 @@ function vnInit(){
 }
 
 //    Per-ride AI reroute                                                    
+// WAIT_PATTERNS return hint (Claude msg 292, ruling on msg 289; built
+// Dec 19, 2026). Screen-only: the returned text is NEVER fed to the AI
+// prompt -- /api/ai injects the WAIT_PATTERNS section itself, and a
+// lossy summary next to its source could only disagree with it. The
+// hint states a fact, not an instruction ("Waits for X are typically
+// shortest after 7 PM"), in the section's own block vocabulary -- the
+// 5 blocks the builder defines in api/cron-cache.js (rope_drop
+// open-10AM, midday 10AM-1PM, afternoon 1-4PM, evening 4-7PM, late
+// 7PM+). The old hint's 'early'/'lull' blocks exist in no section
+// block and are dropped, never synthesized from neighbors. No crowd
+// level is picked: the hint renders only when light, moderate AND
+// heavy all agree on the ride's shortest block (ties inside a level
+// resolve to the earliest block in day order); any disagreement, or a
+// missing level, renders nothing. Rides match the section's
+// display-name keys through the CATALOG's canonical names -- no
+// catalog match, no hint. Section reads go through getServedSection.
+function wpReturnHint(ride){
+  var wpBlocks=['rope_drop','midday','afternoon','evening','late'];
+  var wpLabels={rope_drop:'at rope drop',midday:'between 10 AM and 1 PM',afternoon:'between 1 and 4 PM',evening:'between 4 and 7 PM',late:'after 7 PM'};
+  var wp=getServedSection(stableCacheCtx,'WAIT_PATTERNS');
+  if(!wp||typeof wp!=='object')return '';
+  var cat=getServedSection(stableCacheCtx,'CATALOG');
+  if(!cat||!Array.isArray(cat.attractions))return '';
+  var canon=null;
+  for(var ci=0;ci<cat.attractions.length;ci++){
+    var at=cat.attractions[ci];
+    if(at&&(at.name===ride||at.id===ride)){canon=at.name;break;}
+  }
+  if(!canon)return '';
+  var entry=wp[canon];
+  if(!entry||typeof entry!=='object')return '';
+  var levels=['light','moderate','heavy'];
+  var agreed=null;
+  for(var li=0;li<levels.length;li++){
+    var lvl=entry[levels[li]];
+    if(!lvl||typeof lvl!=='object')return '';
+    var best=null,bestW=null;
+    for(var bi=0;bi<wpBlocks.length;bi++){
+      var w=lvl[wpBlocks[bi]];
+      if(typeof w!=='number')continue;
+      if(bestW===null||w<bestW){bestW=w;best=wpBlocks[bi];}
+    }
+    if(best===null)return '';
+    if(agreed===null)agreed=best;
+    else if(agreed!==best)return '';
+  }
+  if(!wpLabels[agreed])return '';
+  return ' Waits for '+canon+' are typically shortest '+wpLabels[agreed]+'.';
+}
+
 async function getReroute(ride,land,btn){
   var card=btn.closest('.ride-block');
   var res=card.querySelector('.reroute-result');
@@ -5699,43 +5749,8 @@ async function getReroute(ride,land,btn){
   var altsFb=(altsLow.length>0?altsLow:altsAny).map(function(a){
     return a.w!==null?a.name+' ('+a.w+' min)':a.name;
   }).join(' or ')||'a nearby ride';
-  // Build WAIT_PATTERNS return hint if cache available
-  var returnHint='';
-  if(stableCacheCtx&&stableCacheCtx.WAIT_PATTERNS){
-    var wp=stableCacheCtx.WAIT_PATTERNS;
-    var rideKey=ride.toLowerCase().replace(/[^a-z0-9]/g,'_');
-    var wpEntry=wp[rideKey]||wp[ride]||null;
-    if(!wpEntry){
-      var keys=Object.keys(wp);
-      for(var ki=0;ki<keys.length;ki++){
-        if(ride.toLowerCase().indexOf(keys[ki].replace(/_/g,' ').toLowerCase())>=0||
-           keys[ki].replace(/_/g,' ').toLowerCase().indexOf(ride.toLowerCase().substring(0,8))>=0){
-          wpEntry=wp[keys[ki]]; break;
-        }
-      }
-    }
-    if(wpEntry){
-      var hr=new Date().getHours();
-      var blocks=['rope_drop','early','midday','afternoon','lull','evening','late'];
-      var blockHours=[[8,9],[9,11],[11,13],[13,16],[16,18],[18,20],[20,23]];
-      var dropBlock='evening';
-      for(var bi=0;bi<blockHours.length;bi++){
-        if(hr>=blockHours[bi][0]&&hr<blockHours[bi][1]){
-          // Find next block with lower wait
-          for(var bj=bi+1;bj<blocks.length;bj++){
-            var curW=wpEntry[blocks[bi]]||null;
-            var nxtW=wpEntry[blocks[bj]]||null;
-            if(nxtW&&curW&&nxtW<curW){
-              dropBlock=blocks[bj]; break;
-            }
-          }
-          break;
-        }
-      }
-      var blockLabels={rope_drop:'rope drop',early:'before 11 AM',midday:'around noon',afternoon:'mid-afternoon',lull:'the 4-6 PM lull',evening:'after 6 PM',late:'after 8 PM'};
-      returnHint=' Return to '+ride+' during '+blockLabels[dropBlock]+' for shorter waits.';
-    }
-  }
+  // WAIT_PATTERNS return hint (screen-only fact; see wpReturnHint)
+  var returnHint=wpReturnHint(ride);
   // Day label + group come from THIS trip's real data (Claude msg 62,
   // ruling 6: real trip data or nothing). The old line hardcoded the June
   // trip's day labels -- and, in the prompt below, that trip's party of
@@ -5782,7 +5797,8 @@ async function getReroute(ride,land,btn){
   try{
     var prompt_txt='Disneyland expert. '+_rrCtx+ride+' in '+land+' has a LIVE wait of '+wait+' min right now. ';
     if(altWaitsStr) prompt_txt+='Nearby rides right now: '+altWaitsStr+'. ';
-    if(returnHint) prompt_txt+='WAIT_PATTERNS suggest: '+returnHint+' ';
+    // No hint feed here by design (msg 292): /api/ai injects the
+    // WAIT_PATTERNS section itself; the client hint is screen-only.
     if(wait<45) prompt_txt+='Moderate wait. In 2-3 friendly sentences, advise whether to ride now or skip, naming specific alternatives by name and their actual wait times. Include a specific return time from wait patterns if available.';
     else prompt_txt+='Long wait. In 2-3 friendly sentences, name 1-2 specific nearby rides with their actual wait times to do instead, and give a specific time to return to '+ride+' based on wait patterns. Never say \'nearby ride\' generically \u2014 always use the actual ride name and actual wait number.';
     var r=await fetch(SYNC_BASE+'/api/ai',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt:prompt_txt,system:'CRITICAL: Wrap your ENTIRE first sentence in **double asterisks** to make it bold. This is the main recommendation. The remaining sentences are normal text. Example: **Head to Indiana Jones Adventure (12 min) now and return to this ride after 6 PM.** Wait patterns show this ride drops below 30 min by evening.',maxTokens:200,context:parkIntelCache||''})});
