@@ -1,5 +1,5 @@
 // api/dining.js
-// Routes fetchDiningRecs through Vercel with dining_intel_dl cache (falls back to legacy dining_intel during transition)
+// Routes fetchDiningRecs through Vercel with the dining_intel_dl cache (PR-C1, Dec 19, 2026: legacy dining_intel fallback removed)
 import { list } from '@vercel/blob';
 import { registryReadKeys } from './lib/salt-paths.js';
 
@@ -118,7 +118,9 @@ export default async function handler(req, res) {
     if (!apiKey) return res.status(500).json({ error: 'No API key' });
     if (!prompt) return res.status(400).json({ error: 'Missing prompt' });
 
-    const diningIntel = (await getCacheSlice('dining_intel_dl', 4000)) || (await getCacheSlice('dining_intel', 4000));
+    // PR-C1 (Dec 19, 2026): DL-scoped key only; the legacy dining_intel fallback
+    // is gone (retiring the legacy key itself is a separate PR).
+    const diningIntel = await getCacheSlice('dining_intel_dl', 4000);
 
     let system = 'You are a Disneyland and Disney California Adventure dining expert. Provide concise, practical dining recommendations. Respond in valid JSON only. No markdown, no explanation - just JSON in this format: {"recommendations":[{"name":"Restaurant Name","park":"DL|DCA","type":"table|quick","mustOrder":"item","tip":"short tip","rating":"4/5"}]}';
     if (diningIntel) {

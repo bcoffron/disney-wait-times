@@ -145,14 +145,12 @@ async function buildCacheContext(sectionNames, includeDynamic = false, parkDateI
 
 
   // --------- DINING_INTEL: dedicated restaurant list cache (Issue 1) -----------
-  // Prefer new DL-scoped key; fall back to legacy dining_intel during transition.
+  // PR-C1 (Dec 19, 2026): DL-scoped key only. The legacy dining_intel fallback
+  // is gone -- consumers draw from the sectioned-era source; retiring the
+  // legacy key itself is a separate PR.
   try {
-    let diKey = 'twize/dining_intel_dl.json';
-    let { blobs: dib } = await list({ prefix: diKey });
-    if (!dib || !dib.length) {
-      diKey = 'twize/dining_intel.json';
-      ({ blobs: dib } = await list({ prefix: diKey }));
-    }
+    const diKey = 'twize/dining_intel_dl.json';
+    const { blobs: dib } = await list({ prefix: diKey });
     if (dib && dib.length) {
       const fetchUrl = dib[0].downloadUrl || dib[0].url;
       const diData = await fetch(fetchUrl).then(r => r.json());
@@ -176,7 +174,7 @@ async function buildCacheContext(sectionNames, includeDynamic = false, parkDateI
       }
     }
   } catch (e) {
-    console.error('[cache] dining_intel_dl/dining_intel read error:', e.message);
+    console.error('[cache] dining_intel_dl read error:', e.message);
   }
 
   // --------- PARK_HOURS: no cache section carries it. The live hours live in the
