@@ -7,6 +7,7 @@ import { registryReadKeys, tripReadKeys } from './lib/salt-paths.js';
 // seam). scaffold.js is import-free, so this adds no cycle.
 import { verifyAnchorDay, buildCatalogIndex, parseCatalogVenues, correctVenueServices, closedNamesFromProse, parseReservationEntry } from './scaffold.js';
 import { LIMITED_TIME_CARD_NOTE } from './lib/roster.js';
+import { flattenServedSections } from './lib/cache-sections.js';
 
 // --- Registry-backed trip-code validation (Oct 2026 lockdown) ---
 // A trip code is valid only if it was actually issued (present in the trip
@@ -109,14 +110,7 @@ async function buildCacheContext(sectionNames, includeDynamic = false) {
         if (sb && sb.length) {
                 const fetchUrl = sb[0].downloadUrl || sb[0].url;
                 const stableData = await fetchJsonTimeout(fetchUrl);
-                const sections = stableData.data.sections || {};
-                sectionNames.forEach(name => {
-                          if (sections[name]) {
-                                      results[name] = typeof sections[name] === 'string'
-                                        ? sections[name]
-                                                    : JSON.stringify(sections[name]);
-                          }
-                });
+                Object.assign(results, flattenServedSections(stableData, sectionNames));
         }
   } catch (e) {
         console.error('[cache] stable read error:', e.message);
@@ -129,14 +123,7 @@ async function buildCacheContext(sectionNames, includeDynamic = false) {
                 if (db && db.length) {
                           const fetchUrl = db[0].downloadUrl || db[0].url;
                           const dynamicData = await fetchJsonTimeout(fetchUrl);
-                          const sections = dynamicData.data.sections || {};
-                          dynamicSections.forEach(name => {
-                                      if (sections[name]) {
-                                                    results[name] = typeof sections[name] === 'string'
-                                                      ? sections[name]
-                                                                    : JSON.stringify(sections[name]);
-                                      }
-                          });
+                          Object.assign(results, flattenServedSections(dynamicData, dynamicSections));
                 }
         } catch (e) {
                 console.error('[cache] dynamic read error:', e.message);

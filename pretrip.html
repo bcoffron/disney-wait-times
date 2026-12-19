@@ -755,6 +755,10 @@ var PT_CAT_DEFS = [
 var ptShowCatalog = null;
 var ptShowManual = {};
 var ptShowNameByNorm = {};
+// The ONE pretrip accessor for served cache sections (mirror of
+// api/lib/cache-sections.js, Claude msg 290): sections live at
+// <served object>.sections.<NAME> -- never at the top level.
+function ptServedSection(cacheObj,sectionName){if(!cacheObj||typeof cacheObj!=="object")return undefined;var secs=cacheObj.sections;if(!secs||typeof secs!=="object")return undefined;return secs[sectionName];}
 function ptFetchShows(){
   if (ptShowCatalog){ ptRenderShows(); return; }
   var base = (typeof SYNC_BASE !== 'undefined') ? SYNC_BASE : 'https://app.themeparkcopilot.com';
@@ -762,8 +766,7 @@ function ptFetchShows(){
   fetch(base + '/api/cache?key=park_intel_dl_dynamic&t=' + Date.now(), { signal: _showsAbort.signal })
     .then(function(r){ clearTimeout(_showsAbortT); return r.json(); })
     .then(function(res){
-      var sections = (res && res.data && res.data.sections) ? res.data.sections : ((res && res.sections) ? res.sections : null);
-      var sd = (sections && sections.SHOWS) ? sections.SHOWS : null;
+      var sd = ptServedSection(res && res.data, 'SHOWS') || null;
       var arr = (sd && sd.shows && sd.shows.length) ? sd.shows : [];
       ptShowCatalog = []; ptShowNameByNorm = {};
       arr.forEach(function(sh){
@@ -862,8 +865,7 @@ function ptFetchRideCatalog(){
   fetch(base + '/api/cache?key=park_intel_dl_stable&t=' + Date.now(), { signal: _ridesAbort.signal })
     .then(function(r){ clearTimeout(_ridesAbortT); return r.json(); })
     .then(function(res){
-      var sections = (res && res.data && res.data.sections) ? res.data.sections : ((res && res.sections) ? res.sections : null);
-      var cat = (sections && sections.CATALOG) ? sections.CATALOG : ((res && res.data && res.data.CATALOG) ? res.data.CATALOG : null);
+      var cat = ptServedSection(res && res.data, 'CATALOG') || null;
       var attrs = (cat && cat.attractions && cat.attractions.length) ? cat.attractions : [];
       if (!attrs.length) { ptInstallFallbackCatalog(); return; }
       ptRideCatalog = []; ptNameByNorm = {};

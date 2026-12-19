@@ -5,6 +5,7 @@
 // and by any client that wants closure state without the full cache. Closure data is
 // public park information -- nothing sensitive is exposed here.
 import { list } from '@vercel/blob';
+import { servedEnvelope, servedSections } from './lib/cache-sections.js';
 
 const DYNAMIC_PREFIX = 'twize/park_intel_dl_dynamic.json';
 
@@ -27,8 +28,8 @@ export default async function handler(req, res) {
   try {
     const data = await readDynamic();
     if (!data) return res.status(503).json({ ok: false, error: 'dynamic cache unavailable' });
-    const payload = data.data || data; // {data:{sections,section_meta}} or bare {sections}
-    const sections = payload.sections || {};
+    const payload = servedEnvelope(data);
+    const sections = servedSections(data) || {};
     const meta = payload.section_meta || {};
     res.setHeader('Cache-Control', 'public, max-age=300');
     return res.status(200).json({

@@ -1,4 +1,5 @@
 import { put, list, del } from '@vercel/blob';
+import { servedEnvelope } from './lib/cache-sections.js';
 import * as blobSdk from '@vercel/blob';
 import { canonicalParkTime as normalizeParkHoursTime, parkDayMinutes } from './lib/park-hours.js';
 import { mergeRosterIntoDiningVenues, mergeRosterIntoCatalogVenues, mergeRosterIntoCharacters, rosterNameKey, rosterParkVenues, staleVenueMarker } from './lib/roster.js';
@@ -742,7 +743,7 @@ async function readSectionedBlob(cacheKey) {
   const headers = (res && res.headers && typeof res.headers.get === 'function') ? res.headers : null;
   const etag = sectionedEtagForWrite(headers ? headers.get('etag') : null, headers ? headers.get('content-encoding') : null);
   const raw = await res.json();
-  const data = (raw && raw.data && raw.data.sections) ? raw.data : raw;
+  const data = servedEnvelope(raw);
   return { found: true, data, etag };
 }
 
@@ -1465,7 +1466,7 @@ async function readStoredCatalogVenues(cacheKey) {
   if (!blobs || !blobs.length) return null;
   const blob = blobs.sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt))[0];
   const raw = await (await fetch(blob.downloadUrl || blob.url)).json();
-  const data = (raw && raw.data && raw.data.sections) ? raw.data : raw;
+  const data = servedEnvelope(raw);
   const cat = data && data.sections && data.sections.CATALOG;
   if (!cat || !Array.isArray(cat.venues)) return null;
   const meta = data.section_meta && data.section_meta.CATALOG;
