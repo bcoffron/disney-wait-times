@@ -19,6 +19,7 @@ const STABLE_PREFIX = 'twize/park_intel_dl_stable.json';
 const STATE_KEY = 'twize/closure_scan_state.json';
 const REPORT_KEY = 'twize/closure_scan_report.json';
 import { registryReadKeys, tripReadKeys } from './lib/salt-paths.js';
+import { servedSections } from './lib/cache-sections.js';
 
 // ---------------------------------------------------------------------------
 // (Pure diff helpers live in scaffold.js: closureKey, diffClosureLists, alertIdFor.)
@@ -102,7 +103,7 @@ export default async function handler(req, res) {
     if (!isAuthed && !isAdmin) return res.status(401).json({ ok: false, error: 'Unauthorized.' });
 
     const dyn = await readFirstJson(DYNAMIC_PREFIX);
-    const sections = ((dyn && dyn.data) || dyn || {}).sections || {};
+    const sections = servedSections(dyn) || {};
     const closures = Array.isArray(sections.CLOSURES) ? sections.CLOSURES : [];
     const diningClosures = Array.isArray(sections.DINING_CLOSURES) ? sections.DINING_CLOSURES : [];
 
@@ -127,7 +128,7 @@ export default async function handler(req, res) {
 
     if (!firstRun && materialChanges.length) {
       const stable = await readFirstJson(STABLE_PREFIX);
-      const catSections = ((stable && stable.data) || stable || {}).sections || {};
+      const catSections = servedSections(stable) || {};
       const catList = Object.values(buildCatalogIndex(catSections.CATALOG));
       const venues = parseCatalogVenues(catSections.CATALOG);
 

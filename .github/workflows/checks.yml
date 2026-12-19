@@ -121,6 +121,8 @@ jobs:
         run: node --test test/cache-clobber.test.mjs
       - name: Legacy cache consumer repoint suite (PR-C1)
         run: node --test test/cache-repoint.test.mjs
+      - name: Served-shape accessor suite (msg 290)
+        run: node --test test/cache-served-shape.test.mjs
       - name: Salt rotation suite
         run: node --test test/salt-rotation.test.mjs
       - name: Registry guard suite (msg 237)

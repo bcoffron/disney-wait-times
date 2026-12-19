@@ -1,4 +1,5 @@
 import { list } from '@vercel/blob';
+import { servedSections } from './lib/cache-sections.js';
 
 const STABLE_SECTIONS = [
   'CATALOG', 'LAND_MAP', 'WAIT_PATTERNS', 'CROWD_FLOW', 'ROPE_DROP_STRATEGY',
@@ -81,7 +82,7 @@ async function handler(req, res) {
     if (sb && sb.length) {
       const fetchUrl = sb[0].downloadUrl || sb[0].url;
       const stableData = await fetch(fetchUrl).then(r => r.json());
-      const sections = (stableData.data && stableData.data.sections) || {};
+      const sections = servedSections(stableData) || {};
       const keys = Object.keys(sections);
       report.stable.found = true;
       report.stable.sectionsPresent = STABLE_SECTIONS.filter(s => keys.includes(s));
@@ -102,7 +103,7 @@ async function handler(req, res) {
     if (db && db.length) {
       const fetchUrl = db[0].downloadUrl || db[0].url;
       const dynamicData = await fetch(fetchUrl).then(r => r.json());
-      const sections = (dynamicData.data && dynamicData.data.sections) || {};
+      const sections = servedSections(dynamicData) || {};
       const keys = Object.keys(sections);
       report.dynamic.found = true;
       report.dynamic.sectionsPresent = DYNAMIC_SECTIONS.filter(s => keys.includes(s));

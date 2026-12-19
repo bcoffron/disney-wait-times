@@ -1,4 +1,5 @@
 import { put, list } from '@vercel/blob';
+import { cacheResponseData, servedSection } from './lib/cache-sections.js';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -26,13 +27,14 @@ const VALID_KEYS = [
 
 // Extract a named section from parsed cache data
 export function getCacheSection(cacheData, sectionName) {
-  if (!cacheData) return null;
-  // New format: {sections: {SECTION_NAME: ...}}
-  if (cacheData.sections && cacheData.sections[sectionName] !== undefined) {
-    return cacheData.sections[sectionName];
-  }
+  // Delegates to the ONE shared accessor (api/lib/cache-sections.js,
+  // Claude msg 290). This export is kept for compatibility; new code
+  // imports the lib directly. (This function previously had zero
+  // callers — see the served-shape audit.)
+  const v = servedSection(cacheData, sectionName);
+  if (v !== undefined) return v;
   // Legacy format: flat object
-  if (cacheData[sectionName] !== undefined) return cacheData[sectionName];
+  if (cacheData && cacheData[sectionName] !== undefined) return cacheData[sectionName];
   return null;
 }
 
@@ -65,12 +67,16 @@ export default async function handler(req, res) {
       // Support both formats:
       // Legacy: { data: ..., ts: ... }
       // New two-cache: { built_at: ..., sections: {...}, ... }
+      // The response shaping is api/lib/cache-sections.js's
+      // cacheResponseData — the served-shape test (msg 290) exercises
+      // this exact code, not a copy of it.
+      const responseData = cacheResponseData(parsed);
       if (parsed.data !== undefined) {
         // Legacy format
-        return res.json({ hit: true, data: parsed.data, ts: parsed.ts });
+        return res.json({ hit: true, data: responseData, ts: parsed.ts });
       } else {
         // New format - return whole parsed object as data
-        return res.json({ hit: true, data: parsed, ts: parsed.built_at || parsed.last_updated });
+        return res.json({ hit: true, data: responseData, ts: parsed.built_at || parsed.last_updated });
       }
     } catch(e) {
       return res.json({ hit: false, error: e.message });

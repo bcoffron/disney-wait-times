@@ -2,6 +2,7 @@
 // Routes fetchDiningRecs through Vercel with the dining_intel_dl cache (PR-C1, Dec 19, 2026: legacy dining_intel fallback removed)
 import { list } from '@vercel/blob';
 import { registryReadKeys } from './lib/salt-paths.js';
+import { cacheResponseData } from './lib/cache-sections.js';
 
 // --- Registry-backed trip-code validation (Oct 2026 lockdown) ---
 // A trip code is valid only if it was actually issued (present in the trip
@@ -67,7 +68,8 @@ async function getCacheSlice(key, maxChars = 4000) {
     const text = await dataResp.text();
     const parsed = JSON.parse(text);
     if (!parsed || !parsed.data) return null;
-    const raw = typeof parsed.data === 'string' ? parsed.data : JSON.stringify(parsed.data);
+    const content = cacheResponseData(parsed);
+    const raw = typeof content === 'string' ? content : JSON.stringify(content);
     return raw.substring(0, maxChars);
   } catch (e) {
     console.error('Cache fetch error for', key, e.message);

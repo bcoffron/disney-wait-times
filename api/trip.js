@@ -30,6 +30,7 @@ import { readEpisodesForPoll, readBookingDone, bookingEpisodesForGuest, guestCoo
 // Never log a salted key or full pathname.
 import { registryWriteKey, tripReadKeys, tripWriteKey, draftReadPrefixes, draftWriteKey } from './lib/salt-paths.js';
 import { readRegistryState, RegistryUnreadableError } from './lib/registry.js';
+import { servedSectionText } from './lib/cache-sections.js';
 
 // --- Registry guard (Claude msg 237 section 2) ------------------------------
 // The registry is a shared read-modify-write blob: it backs trip-code
@@ -364,12 +365,7 @@ async function readSurfacingCache() {
     if (!resp.ok) return null;
     return await resp.json();
   };
-  const section = (data, name) => {
-    const sections = (data && data.data && data.data.sections) || {};
-    const v = sections[name];
-    if (v === undefined || v === null) return undefined;
-    return typeof v === 'string' ? v : JSON.stringify(v);
-  };
+  const section = (data, name) => servedSectionText(data, name);
   await Promise.all([
     (async () => {
       try {
