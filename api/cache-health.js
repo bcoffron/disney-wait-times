@@ -1,16 +1,14 @@
 import { list } from '@vercel/blob';
 import { servedSections } from './lib/cache-sections.js';
+import { builderSectionNames } from './cron-cache.js';
 
-const STABLE_SECTIONS = [
-  'CATALOG', 'LAND_MAP', 'WAIT_PATTERNS', 'CROWD_FLOW', 'ROPE_DROP_STRATEGY',
-  'LIGHTNING_LANE_STRATEGY', 'WALKING_ROUTES', 'DINING_TIMING',
-  'SHOW_AND_ENTERTAINMENT', 'FAMILY_AND_ACCESSIBILITY',
-  'PHOTO_AND_EXPERIENCE', 'PARK_HOP_STRATEGY', 'WEATHER_AND_COMFORT'
-];
-
-const DYNAMIC_SECTIONS = [
-  'CURRENT_CLOSURES', 'CLOSURES', 'SPECIAL_EVENTS', 'CURRENT_LL_PRICING', 'TRIP_CONTEXT'
-];
+// The checked section lists are DERIVED from the builder's prompt maps
+// (Dec 19, 2026; Claude reply to msg 289) -- never hand-copy them here.
+// The hand-copied list this replaces silently missed PARK_SERVICES and
+// DINING_CLOSURES: both were built but never health-checked. Exported so
+// test/cache-health-sections.test.mjs can pin the derivation.
+export const STABLE_SECTIONS = builderSectionNames('park_intel_dl_stable');
+export const DYNAMIC_SECTIONS = builderSectionNames('park_intel_dl_dynamic');
 
 // Verdict records live as write-once blobs under twize/verdicts/
 // (Dec 2026; Claude msg 228 item 2). Listing the store needs the server
