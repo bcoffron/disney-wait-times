@@ -36,7 +36,7 @@
 // otherwise the next scheduled re-check date.
 // ---------------------------------------------------------------------------
 
-export const ROSTER_VERSION = 5;
+export const ROSTER_VERSION = 6;
 
 // The exact guest-facing note a limited-time meet's card must carry
 // (Claude msg 230: "A card note wherever one is placed").
@@ -160,7 +160,7 @@ export const ROSTER_CHARACTERS = [
     notes: 'Meet Doctor Doom at the Ancient Sanctum in Avengers Campus -- limited time.' },
   { name: 'Billie Doe', category: null, park: 'DL', location: 'Big Thunder Trail',
     status: 'active', source: 'location-watch-2026-12',
-    limitedTime: { since: '2026-11-20', verifyBy: '2026-12-22' },
+    limitedTime: { since: '2026-11-20', verifyBy: '2027-01-03' },
     notes: 'Meet Billie Doe from Hexed along Big Thunder Trail, between Frontierland and Fantasyland. She appears on select days only; confirm availability and times in the Disneyland app.' },
 ];
 
