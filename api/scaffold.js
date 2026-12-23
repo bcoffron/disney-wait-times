@@ -3504,7 +3504,7 @@ export function planHeldReturnAnchors(skeleton, heldReturns, opts) {
     }
     const entry = catalog[normName(rideName)] || catalogEntryForGroup(catalog, rideName);
     if (!entry || !entry.name) {
-      out.conflicts.push({ type: 'held-return-unresolved', name: rideName, day: dayNum, startMin, detail: rideName + ' is not in the verified attraction list -- the booked return was not seated' });
+      out.conflicts.push({ type: 'held-return-unresolved', name: rideName, day: dayNum, startMin, detail: rideName + ' is not in the attraction catalog -- the booked return was not seated' });
       continue;
     }
     const gk = rideGroupKey(entry.name);
@@ -3878,7 +3878,15 @@ export function deterministicBackfill(slot, ctx) {
       usedRideKeys.add(normName(pick.name));
       usedNames.add(String(pick.name).toLowerCase());
       if (ctx.todayRideKeys instanceof Set) ctx.todayRideKeys.add(normName(pick.name));
-      return { t: t0, h: pick.name, type: 'ride', n: 'Top standby-saver from the verified attraction list.', land: pick.land || '', ride: pick.name };
+      // The card note is guest-facing copy (the app renders it under
+      // "Tips & details"), so it is built from the pick's own peak --
+      // the same field the sort above ranked by -- never the selection
+      // rationale itself (the old internal stamp, removed Dec 23, 2026
+      // after Beau flagged it as nonsense on device).
+      const _peakNote = (typeof pick.typicalPeakWait === 'number' && pick.typicalPeakWait > 0)
+        ? 'Lines here can build to about ' + pick.typicalPeakWait + ' min at peak — getting it in now beats that wait.'
+        : 'Lines here build through the day — getting it in now beats the later wait.';
+      return { t: t0, h: pick.name, type: 'ride', n: _peakNote, land: pick.land || '', ride: pick.name };
     }
     // Fresh pool exhausted (late-trip days, after cross-day dedupe has used the
     // whole park catalog): repeat a ride from an EARLIER day of this trip --
