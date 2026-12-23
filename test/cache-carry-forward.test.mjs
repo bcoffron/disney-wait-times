@@ -97,6 +97,26 @@ function verdictsFor(key) {
   }
   return out;
 }
+// Last-good build dates are NOW-RELATIVE on purpose: the production
+// age-out (msg 241) drops a carried venue unconfirmed for 60+ days, so a
+// fixed calendar fixture date is a time bomb -- the original fixed dates
+// (catalog 2026-10-24, dining 2026-11-15) crossed the 60-day line on
+// 2026-12-23 / 2027-01-14 and turned this suite red with no code change.
+// The offsets sit inside their windows at any run date:
+//  - dining, 10 days: the handler rebuild is driven by the blob ts (also
+//    now-relative below), so this date only has to stay under the
+//    60-day age-out line while remaining clearly "last good".
+//  - catalog, 40 days: the fanout only rebuilds a section older than
+//    the stable key's 30-day EXPIRY_DAYS, so the last good catalog must
+//    be OLDER than 30 days to be rebuilt at all -- and younger than the
+//    60-day age-out, or its dropped venues age out instead of carrying.
+// The deliberate age-out coverage lives in cache-force-stale.test.mjs
+// (75/60/59-day fixtures) and is untouched. (Same ymdDaysAgo idiom as
+// that suite.)
+function ymdDaysAgo(n) { return new Date(Date.now() - n * 86400000).toISOString().slice(0, 10); }
+const DINING_LAST_GOOD_ASOF = ymdDaysAgo(10);
+const CATALOG_LAST_GOOD_ASOF = ymdDaysAgo(40);
+
 const AUTH = { authorization: 'Bearer test-secret' };
 function venueObj(name, extra) {
   return Object.assign({ name, park: 'DL', land: 'Some Land', resv: 'walkup', topPick: 'Signature item', kids: 'Kid option', veg: null, vegan: null, gf: null }, extra || {});
@@ -183,7 +203,7 @@ function seedLastGoodDining() {
     data: oldVenues.map(v => v.name + ' [' + v.park + ', ' + v.land + '] RESV=' + v.resv + ' | top:' + v.topPick + ' | kids:' + v.kids).join('\n'),
     venues: oldVenues,
     _retired: [],
-    _meta: { rules: [], park_scope: 'DL', built_at: '2026-11-15T04:00:00.000Z', count: oldVenues.length },
+    _meta: { rules: [], park_scope: 'DL', built_at: DINING_LAST_GOOD_ASOF + 'T04:00:00.000Z', count: oldVenues.length },
     ts: Date.now() - 40 * 86400000, // stale: a plain (non-force) run rebuilds
   });
 }
@@ -205,7 +225,7 @@ test('dining carry-forward: a harvest that drops 5 and adds 5 carries the 5 forw
     const v = byName.get(n);
     assert.ok(v, n + ' must be carried forward');
     assert.equal(v.topPick, 'Last known pick', n + ' keeps its last-known data');
-    assert.deepEqual(v.stale, { asOf: '2026-11-15', reason: 'carry-forward' }, n + ' stale as of the last good build');
+    assert.deepEqual(v.stale, { asOf: DINING_LAST_GOOD_ASOF, reason: 'carry-forward' }, n + ' stale as of the last good build');
   }
   // The 5 new venues are stored fresh (no marker).
   for (const n of NEW) {
@@ -264,7 +284,7 @@ test('catalog carry-forward: venues missing from the new dining source are carri
       catVenue('Golden Horseshoe', { land: 'Frontierland' }),
     ],
   };
-  const sections = { CATALOG: oldCatalog }, meta = { CATALOG: { built: true, length: 10, built_at: '2026-10-24T03:00:00.000Z' } };
+  const sections = { CATALOG: oldCatalog }, meta = { CATALOG: { built: true, length: 10, built_at: CATALOG_LAST_GOOD_ASOF + 'T03:00:00.000Z' } };
   for (const n of ['LAND_MAP', 'WAIT_PATTERNS', 'CROWD_FLOW', 'ROPE_DROP_STRATEGY', 'LIGHTNING_LANE_STRATEGY', 'WALKING_ROUTES', 'DINING_TIMING', 'SHOW_AND_ENTERTAINMENT', 'FAMILY_AND_ACCESSIBILITY', 'PHOTO_AND_EXPERIENCE', 'PARK_HOP_STRATEGY', 'WEATHER_AND_COMFORT', 'PARK_SERVICES']) { sections[n] = 'x'; meta[n] = { ...freshMeta }; }
   seed('twize/park_intel_dl_stable.json', { sections, section_meta: meta });
   const lines = [...CAT_KEPT, ...CAT_NEW].map(n => n + ' [DL, Some Land] RESV=walkup | top:Signature item | kids:Kid option').join('\n');
@@ -279,7 +299,7 @@ test('catalog carry-forward: venues missing from the new dining source are carri
   for (const n of CAT_DROPPED) {
     const v = byName.get(n);
     assert.ok(v, n + ' must be carried forward into the catalog');
-    assert.deepEqual(v.stale, { asOf: '2026-10-24', reason: 'carry-forward' }, n + ' stale as of the last good catalog build');
+    assert.deepEqual(v.stale, { asOf: CATALOG_LAST_GOOD_ASOF, reason: 'carry-forward' }, n + ' stale as of the last good catalog build');
   }
   for (const n of CAT_NEW) assert.ok(byName.has(n) && !('stale' in byName.get(n)), n + ' stored fresh');
   assert.ok(!byName.has('Pacific Wharf Cafe'), 'retired venue must not be resurrected into the catalog');
