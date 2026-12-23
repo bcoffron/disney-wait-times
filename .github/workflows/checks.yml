@@ -99,6 +99,8 @@ jobs:
         run: node --test test/booked-return-insert.test.mjs
       - name: Photo-op duplicate guard suite (item 25)
         run: node --test test/photo-op-dedupe.test.mjs
+      - name: Fill-note copy suite
+        run: node --test test/fill-note-copy.test.mjs
       - name: Startup / day-state suite (item 20)
         run: node --test test/startup-day-state.test.mjs
       - name: Completeness read-sites suite (item 30)
