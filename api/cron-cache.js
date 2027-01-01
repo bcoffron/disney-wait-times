@@ -1690,7 +1690,7 @@ function buildCatalogAttractions() {
     { id: 'star_tours', name: 'Star Tours - The Adventures Continue', park: 'DL', land: 'Tomorrowland', heightInches: 0, llKind: 'multi', ropeDropValue: 'med', typicalPeakWait: 35, status: 'operating' },
     { id: 'buzz_lightyear_astro_blasters', name: 'Buzz Lightyear Astro Blasters', park: 'DL', land: 'Tomorrowland', heightInches: 0, llKind: 'multi', ropeDropValue: 'med', typicalPeakWait: 25, status: 'operating' },
     { id: 'astro_orbitor', name: 'Astro Orbitor', park: 'DL', land: 'Tomorrowland', heightInches: 0, llKind: 'none', ropeDropValue: 'low', typicalPeakWait: 20, status: 'operating' },
-    { id: 'autopia', name: 'Autopia', park: 'DL', land: 'Tomorrowland', heightInches: 0, llKind: 'multi', ropeDropValue: 'med', typicalPeakWait: 30, status: 'operating' },
+    { id: 'autopia', name: 'Autopia', park: 'DL', land: 'Tomorrowland', heightInches: 0, llKind: 'multi', ropeDropValue: 'med', typicalPeakWait: 30, status: 'operating', note: 'Operating. Disney has announced NO closure date for Autopia. Separately -- an engine deadline, NOT a closure date: a CARB agreement sets a February 2029 deadline for retiring Autopia\'s gas engines. Never read the CARB date as a closure date.' },
     { id: 'finding_nemo_submarine_voyage', name: 'Finding Nemo Submarine Voyage', park: 'DL', land: 'Tomorrowland', heightInches: 0, llKind: 'multi', ropeDropValue: 'med', typicalPeakWait: 40, status: 'operating' },
     { id: 'disneyland_monorail', name: 'Disneyland Monorail', park: 'DL', land: 'Tomorrowland', heightInches: 0, llKind: 'none', ropeDropValue: 'low', typicalPeakWait: 10, status: 'operating' },
     // --- Main Street, U.S.A. ---
@@ -1921,17 +1921,27 @@ async function buildSingleSection(cacheKey, sectionName, apiKey, opts) {
 
     cacheData.sections[sectionName] = sectionData;
 
-  // SHOWS: verified summer-2026 literal -- injected on every dynamic-blob write.
+  // SHOWS: verified lineup literal -- injected on every dynamic-blob write.
   // Update this literal (not the code) when the seasonal lineup changes.
   // Do NOT model-generate this section; the fixed literal is intentional.
+  // Dated entries (Jan 2027 watch, Claude msg 294): a superseded show and
+  // its replacement carry DISJOINT runsFrom/runsUntil windows -- the pair
+  // is one dated statement, never two undated facts. Consumers gate on
+  // the windows (schedule-shows showRunsOn; generateschedule _showPicks):
+  // tipOnly entries are never seated as a timed show, and an entry with
+  // no showtimes is never seated at all.
   // DL-only: never inject Disneyland entertainment into the WDW blob.
   if (!cacheKey.includes('stable') && !cacheKey.includes('_wdw_')) {
     cacheData.sections.SHOWS = {
       "shows": [
-        { "name": "World of Color - Happiness!", "park": "DCA", "type": "spectacular", "showtimes": ["9:00 PM"] },
+        { "name": "World of Color - Happiness!", "park": "DCA", "type": "spectacular", "showtimes": ["9:00 PM"], "runsUntil": "2027-02-18" },
+        { "name": "World of Color", "park": "DCA", "type": "spectacular", "showtimes": ["9:00 PM"], "runsFrom": "2027-02-19", "note": "The original World of Color returns Feb 19, 2027, replacing the Happiness! edition." },
         { "name": "Fantasmic!",                  "park": "DL",  "type": "spectacular", "showtimes": ["9:00 PM", "10:30 PM"] },
-        { "name": "Wondrous Journeys",           "park": "DL",  "type": "fireworks",   "showtimes": ["9:35 PM"] },
-        { "name": "Paint the Night Parade",      "park": "DL",  "type": "parade",      "showtimes": ["8:45 PM"] }
+        { "name": "Wondrous Journeys",           "park": "DL",  "type": "fireworks",   "showtimes": ["9:35 PM"], "runsUntil": "2027-02-18" },
+        { "name": "Remember... Dreams Come True", "park": "DL", "type": "fireworks",   "showtimes": ["9:35 PM"], "runsFrom": "2027-02-19", "note": "Returns Feb 19, 2027 as the Disneyland fireworks show, replacing Wondrous Journeys." },
+        { "name": "Paint the Night Parade",      "park": "DL",  "type": "parade",      "showtimes": ["8:45 PM"] },
+        { "name": "Magic Happens",               "park": "DL",  "type": "parade",      "daytime": true, "showtimes": [], "runsFrom": "2027-05-25", "note": "Daytime parade -- returns May 25, 2027 with a new Encanto float. Daytime only: never a nighttime show pick." },
+        { "name": "The Muppets Take Carthay Circle", "park": "DCA", "type": "spectacular", "tipOnly": true, "showtimes": [], "limitedTime": { "since": "2027-02-19", "verifyBy": "2027-03-02" }, "note": "Limited-time nighttime projection show on the Carthay Circle Restaurant facade (Buena Vista Street), from Feb 19, 2027. Disney has not published showtimes: offer it as a tip only, never as a timed show." }
       ],
       "fireworksRule": { "summerNightlyStart": "2026-05-22", "summerNightlyEnd": "2026-08-09" }
     };
@@ -2452,15 +2462,21 @@ export async function buildAllSections(cacheKey, apiKey, opts) {
         out.section_meta[name] = entry.metaEntry;
         lastBuilt = name;
       }
-      // SHOWS: verified summer-2026 literal -- injected on every dynamic-blob write.
+      // SHOWS: verified lineup literal -- injected on every dynamic-blob write.
+      // (Same dated literal as buildSingleSection's injection; keep the two
+      // in lockstep -- test/show-lineup.test.mjs pins them deep-equal.)
       // DL-only: never inject Disneyland entertainment into the WDW blob.
       if (!cacheKey.includes('stable') && !cacheKey.includes('_wdw_')) {
         out.sections.SHOWS = {
           "shows": [
-            { "name": "World of Color - Happiness!", "park": "DCA", "type": "spectacular", "showtimes": ["9:00 PM"] },
+            { "name": "World of Color - Happiness!", "park": "DCA", "type": "spectacular", "showtimes": ["9:00 PM"], "runsUntil": "2027-02-18" },
+            { "name": "World of Color", "park": "DCA", "type": "spectacular", "showtimes": ["9:00 PM"], "runsFrom": "2027-02-19", "note": "The original World of Color returns Feb 19, 2027, replacing the Happiness! edition." },
             { "name": "Fantasmic!",                  "park": "DL",  "type": "spectacular", "showtimes": ["9:00 PM", "10:30 PM"] },
-            { "name": "Wondrous Journeys",           "park": "DL",  "type": "fireworks",   "showtimes": ["9:35 PM"] },
-            { "name": "Paint the Night Parade",      "park": "DL",  "type": "parade",      "showtimes": ["8:45 PM"] }
+            { "name": "Wondrous Journeys",           "park": "DL",  "type": "fireworks",   "showtimes": ["9:35 PM"], "runsUntil": "2027-02-18" },
+            { "name": "Remember... Dreams Come True", "park": "DL", "type": "fireworks",   "showtimes": ["9:35 PM"], "runsFrom": "2027-02-19", "note": "Returns Feb 19, 2027 as the Disneyland fireworks show, replacing Wondrous Journeys." },
+            { "name": "Paint the Night Parade",      "park": "DL",  "type": "parade",      "showtimes": ["8:45 PM"] },
+            { "name": "Magic Happens",               "park": "DL",  "type": "parade",      "daytime": true, "showtimes": [], "runsFrom": "2027-05-25", "note": "Daytime parade -- returns May 25, 2027 with a new Encanto float. Daytime only: never a nighttime show pick." },
+            { "name": "The Muppets Take Carthay Circle", "park": "DCA", "type": "spectacular", "tipOnly": true, "showtimes": [], "limitedTime": { "since": "2027-02-19", "verifyBy": "2027-03-02" }, "note": "Limited-time nighttime projection show on the Carthay Circle Restaurant facade (Buena Vista Street), from Feb 19, 2027. Disney has not published showtimes: offer it as a tip only, never as a timed show." }
           ],
           "fireworksRule": { "summerNightlyStart": "2026-05-22", "summerNightlyEnd": "2026-08-09" }
         };

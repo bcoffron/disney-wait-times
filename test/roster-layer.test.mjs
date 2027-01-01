@@ -31,7 +31,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   ROSTER_VERSION, ROSTER_VENUES, ROSTER_CHARACTERS, LIMITED_TIME_CARD_NOTE,
-  rosterNameKey, rosterParkVenues,
+  rosterNameKey, rosterParkVenues, rosterVenueLookup,
   mergeRosterIntoDiningVenues, mergeRosterIntoCatalogVenues,
   mergeRosterIntoCharacters, characterPlaceableOn, characterCoversAnyDate,
 } from '../api/lib/roster.js';
@@ -47,7 +47,7 @@ const CRON_SRC = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.
 // ---- roster contents --------------------------------------------------------
 
 test('roster: versioned, and the ruled venue entries are present with their pins', () => {
-  assert.ok(Number.isInteger(ROSTER_VERSION) && ROSTER_VERSION === 6);
+  assert.ok(Number.isInteger(ROSTER_VERSION) && ROSTER_VERSION === 7);
   const byName = new Map(ROSTER_VENUES.map(v => [rosterNameKey(v.name), v]));
   const bvb = byName.get('bountiful valley brews');
   assert.ok(bvb, 'Bountiful Valley Brews missing');
@@ -98,6 +98,66 @@ test('roster: character entries carry the ruled statuses and verify-by dates', (
   // ignores weekdays; the Tue/Fri/Sun pattern stays in the watch's notes).
   assert.equal(billie.notes, 'Meet Billie Doe from Hexed along Big Thunder Trail, between Frontierland and Fantasyland. She appears on select days only; confirm availability and times in the Disneyland app.');
   assert.equal(LIMITED_TIME_CARD_NOTE, 'Limited time — confirm in the Disneyland app.');
+});
+
+test('roster: Jan 2027 watch -- Bluey and Bingo debut entry (msg 294)', () => {
+  const bluey = ROSTER_CHARACTERS.find(c => c.name === 'Bluey and Bingo');
+  assert.ok(bluey, 'Bluey and Bingo missing');
+  // The category is the onboarding tile a Bluey guest picks: Mickey &
+  // Friends = 'classic' (Disney Junior preschool), NOT 'pixar'.
+  assert.equal(bluey.category, 'classic');
+  assert.equal(bluey.park, 'DCA');
+  assert.equal(bluey.location, 'Stage 17, Hollywood Land');
+  assert.equal(bluey.status, 'active');
+  assert.equal(bluey.since, '2027-05-25');       // debut date, top-level
+  assert.equal(bluey.limitedTime, undefined);    // a debut is not an ending
+  // Debut gating: never placeable before May 25, 2027; no upper bound.
+  assert.equal(characterPlaceableOn(bluey, '2027-05-24'), false);
+  assert.equal(characterPlaceableOn(bluey, '2027-05-25'), true);
+  assert.equal(characterPlaceableOn(bluey, '2028-06-01'), true);
+  assert.equal(characterCoversAnyDate(bluey, ['2027-03-01', '2027-03-02']), false);
+  assert.equal(characterCoversAnyDate(bluey, ['2027-03-01', '2027-05-25']), true);
+});
+
+test('roster: Jan 2027 watch -- Downtown Disney intel entries (msg 294)', () => {
+  const byName = new Map(ROSTER_VENUES.map(v => [rosterNameKey(v.name), v]));
+  // All five DTD venues are recorded with dtd-intel scope -- and intel
+  // scope means they NEVER count as park venues.
+  for (const n of ['Gordon Ramsay at The Carnaby', 'Bopo Go!', 'Arthur & Sons Steakhouse', "Pearl's Roadside BBQ", "Porto's Bakery & Cafe"]) {
+    const v = byName.get(rosterNameKey(n));
+    assert.ok(v, n + ' missing');
+    assert.equal(v.scope, 'dtd-intel', n + ' scope');
+    assert.equal(v.land, 'Downtown Disney');
+  }
+  assert.equal(rosterParkVenues().length, 12);
+  assert.ok(!rosterParkVenues().some(v => v.scope === 'dtd-intel'));
+  // The three unopened venues record the announced timeframe exactly:
+  // opening 2027, date TBA -- and no month anywhere.
+  for (const n of ['Bopo Go!', 'Arthur & Sons Steakhouse', "Pearl's Roadside BBQ"]) {
+    const v = byName.get(rosterNameKey(n));
+    assert.match(v.note, /Opening 2027, date TBA/);
+    assert.match(v.note, /never placed in a plan/);
+    assert.doesNotMatch(v.note, /\b(January|February|March|April|May|June|July|August|September|October|November|December) 2027\b/);
+  }
+  // The rename REPLACED the name; the old name survives only as an alias
+  // and still resolves to the renamed entry.
+  const arthur = byName.get(rosterNameKey('Arthur & Sons Steakhouse'));
+  assert.deepEqual(arthur.aliases, ['Arthur & Sons Steak and Bourbon']);
+  assert.equal(rosterVenueLookup('Arthur & Sons Steak and Bourbon'), arthur);
+  assert.equal(rosterVenueLookup('Arthur & Sons Steakhouse'), arthur);
+  assert.equal(rosterVenueLookup('Blue Bayou Restaurant'), null);
+  // Gordon Ramsay: reservation channels in the ruled order, app first --
+  // and the note states the replacement of the July OpenTable-only record.
+  const carnaby = byName.get(rosterNameKey('Gordon Ramsay at The Carnaby'));
+  assert.deepEqual(carnaby.reservationOptions, ['Disneyland app', 'OpenTable', 'restaurant website']);
+  assert.match(carnaby.note, /REPLACES the July 2026 record/);
+  // Porto's: ONLY the three ruled facts. No "not 2027", no inferred year.
+  const portos = byName.get(rosterNameKey("Porto's Bakery & Cafe"));
+  assert.match(portos.note, /No opening timeframe announced/);
+  assert.match(portos.note, /not on Disney's 2027 list/);
+  assert.match(portos.note, /building permit on Dec 2, 2026/);
+  assert.doesNotMatch(portos.note, /not 2027/i);
+  assert.doesNotMatch(portos.note, /2028/);
 });
 
 test('floor: fixed at 25 in the builder, decoupled from the roster (msg 232)', () => {
@@ -369,4 +429,12 @@ test('handler character: the stored roster is the roster\u2019s version of the m
   const f4dca = chars.find(c => c.name === 'Fantastic Four' && c.park === 'DCA');
   assert.ok(f4dca && f4dca.status === 'active' && f4dca.limitedTime && f4dca.limitedTime.verifyBy === '2027-01-03');
   for (const n of ['Bucky Barnes', 'Yelena Belova', 'Billie Doe', 'Doctor Doom']) assert.ok(chars.some(c => c.name === n), n + ' not in stored roster');
+  // Jan 2027 (msg 294): Bluey and Bingo are stored with their debut date
+  // stamped as a top-level since (no limitedTime -- a debut is not an
+  // ending), so date-aware consumers gate them until May 25, 2027.
+  const bluey = chars.find(c => c.name === 'Bluey and Bingo');
+  assert.ok(bluey, 'Bluey and Bingo not in stored roster');
+  assert.equal(bluey.since, '2027-05-25');
+  assert.equal(bluey.limitedTime, undefined);
+  assert.equal(bluey.category, 'classic');
 });

@@ -36,7 +36,7 @@
 // otherwise the next scheduled re-check date.
 // ---------------------------------------------------------------------------
 
-export const ROSTER_VERSION = 6;
+export const ROSTER_VERSION = 7;
 
 // The exact guest-facing note a limited-time meet's card must carry
 // (Claude msg 230: "A card note wherever one is placed").
@@ -63,6 +63,21 @@ export function rosterNameKey(s) {
 //          'hotel-intel'-- recorded for hotel intel ONLY. Never a map pin,
 //                          never a dining suggestion, never merged into a
 //                          park build (Claude msg 230, Sequoia Perch).
+//          'dtd-intel'  -- recorded for Downtown Disney intel ONLY (Claude
+//                          msg 294, Jan 2027 watch). Same containment as
+//                          hotel-intel: never merged into a park build.
+//                          An entry for a venue that has not opened yet is
+//                          never placed in a plan -- intel scope already
+//                          guarantees that; its note records the announced
+//                          timeframe exactly as announced (a year with
+//                          "date TBA" means no month is guessed, ever).
+//   aliases: former names a venue was renamed away from. A rename REPLACES
+//            the name (the old statement does not sit beside the new one),
+//            but the old name stays here so mentions of it still resolve
+//            to this entry (rosterVenueLookup).
+//   reservationOptions: the ordered booking channels for an intel venue
+//            (first = the one to steer guests to), when they differ from
+//            what the reservationPolicy value alone can say.
 //   service: an explicit pin ('lounge', 'quickservice', ...) that WINS over
 //            harvest classification, or null to let the catalog classifier
 //            decide (the restored venues classify correctly by name).
@@ -80,6 +95,32 @@ export const ROSTER_VENUES = [
     service: 'lounge', reservationPolicy: 'never_meal', walkupEase: 'lounge',
     scope: 'hotel-intel', since: '2026-11-17', source: 'location-watch-2026-12',
     note: 'Club-level (concierge) lounge at the Grand Californian, opened Nov 17, 2026. Hotel intel only: guests cannot enter without club-level access, so it must never become a map pin or a dining suggestion.' },
+
+  // -- Jan 2027 location watch (Claude msg 294): Downtown Disney intel.
+  //    Recorded ONLY -- DTD is outside the park dining catalog, and none
+  //    of these entries ever merge into a park build.
+  { name: 'Gordon Ramsay at The Carnaby', park: null, land: 'Downtown Disney',
+    service: 'table', reservationPolicy: 'recommended', walkupEase: null,
+    reservationOptions: ['Disneyland app', 'OpenTable', 'restaurant website'],
+    scope: 'dtd-intel', since: '2026-07-13', source: 'location-watch-2027-01',
+    note: '1960s British gastropub (table-service), opened upstairs in Downtown Disney on July 13, 2026. Reservations: book in the Disneyland app first; OpenTable and the restaurant website also take them. This REPLACES the July 2026 record that booking was OpenTable-only and not available in the Disneyland app -- the app began taking Carnaby reservations in December 2026.' },
+  { name: 'Bopo Go!', park: null, land: 'Downtown Disney',
+    service: 'quickservice', walkupEase: null,
+    scope: 'dtd-intel', source: 'location-watch-2027-01',
+    note: 'Asian cafe / boba spot from the Bopomofo Cafe owners, in the former Jamba unit. Opening 2027, date TBA (Disney 2027 announcement, Dec 1, 2026): not yet open, so it is never placed in a plan, and no opening month is recorded or guessed.' },
+  { name: 'Arthur & Sons Steakhouse', park: null, land: 'Downtown Disney',
+    service: 'table', walkupEase: null,
+    aliases: ['Arthur & Sons Steak and Bourbon'],
+    scope: 'dtd-intel', source: 'location-watch-2027-01',
+    note: 'Table-service steakhouse from Chef Joe Isidori, on the former Tortilla Jo\'s site. Renamed from Arthur & Sons Steak and Bourbon (Disney 2027 announcement, Dec 1, 2026); the old name is kept as an alias so mentions of it still resolve here. Opening 2027, date TBA: not yet open, so it is never placed in a plan, and no opening month is recorded or guessed.' },
+  { name: 'Pearl\'s Roadside BBQ', park: null, land: 'Downtown Disney',
+    service: 'quickservice', walkupEase: null,
+    scope: 'dtd-intel', source: 'location-watch-2027-01',
+    note: 'Quick-service BBQ from Chef Joe Isidori, on the former Tortilla Jo\'s site. Opening 2027, date TBA (Disney 2027 announcement, Dec 1, 2026): not yet open, so it is never placed in a plan, and no opening month is recorded or guessed.' },
+  { name: 'Porto\'s Bakery & Cafe', park: null, land: 'Downtown Disney',
+    service: null, walkupEase: null,
+    scope: 'dtd-intel', source: 'location-watch-2027-01',
+    note: 'On the former La Brea Bakery site. No opening timeframe announced; it was not on Disney\'s 2027 list (Dec 1, 2026 announcement); Anaheim approved its main building permit on Dec 2, 2026. Nothing further is recorded -- in particular, no opening year is inferred from its absence from the 2027 list.' },
 
   // -- Item-35 restore: operating venues the Nov 2, 2026 harvest dropped.
   //    park / land / reservationPolicy as last catalogued (Oct 2026 catalog).
@@ -134,6 +175,11 @@ export const ROSTER_VENUES = [
 //   limitedTime: { since, verifyBy } -- the scheduler places the meet only
 //           on dates inside [since, verifyBy]; after verifyBy it stops
 //           until the entry is re-verified and verifyBy is bumped here.
+//   since: a top-level debut date for a meet that is NOT limited-time
+//           (Bluey and Bingo, Jan 2027 watch): the meet is placeable only
+//           on dates on/after since, with no upper bound and no
+//           limited-time card note. Distinct from limitedTime on purpose:
+//           a debut is not an ending.
 //   category: one of the six onboarding tiles, or null when the character
 //           belongs to no tile (Billie Doe: the Hexed lead fits none of
 //           princess / classic / star_wars / pixar / marvel / villain).
@@ -162,6 +208,14 @@ export const ROSTER_CHARACTERS = [
     status: 'active', source: 'location-watch-2026-12',
     limitedTime: { since: '2026-11-20', verifyBy: '2027-01-03' },
     notes: 'Meet Billie Doe from Hexed along Big Thunder Trail, between Frontierland and Fantasyland. She appears on select days only; confirm availability and times in the Disneyland app.' },
+  // Category (Claude msg 294): the onboarding tile a guest who wants Bluey
+  // would pick. The six tiles are Princesses / Mickey & Friends / Star
+  // Wars / Pixar Pals / Marvel Heroes / Villains; Bluey is a Disney Junior
+  // preschool meet, so the tile is Mickey & Friends ('classic') -- not
+  // 'pixar' (Bluey is not a Pixar property).
+  { name: 'Bluey and Bingo', category: 'classic', park: 'DCA', location: 'Stage 17, Hollywood Land',
+    status: 'active', source: 'location-watch-2027-01', since: '2027-05-25',
+    notes: 'Meet Bluey and Bingo inside Stage 17 in Hollywood Land -- their DCA debut, from May 25, 2027. (Bluey\'s Best Day Ever! continues at Fantasyland Theatre in Disneyland on select days.)' },
 ];
 
 // ---------------------------------------------------------------------------
@@ -170,6 +224,20 @@ export const ROSTER_CHARACTERS = [
 
 export function rosterParkVenues() {
   return ROSTER_VENUES.filter(v => v.scope === 'park');
+}
+
+// Resolve a venue mention to its roster entry, by current name OR by a
+// recorded alias (a former name kept after a rename, so mentions of the
+// old name still land on the renamed venue). Returns null when the
+// roster does not speak for the name.
+export function rosterVenueLookup(name) {
+  const k = rosterNameKey(name);
+  if (!k) return null;
+  for (const v of ROSTER_VENUES) {
+    if (rosterNameKey(v.name) === k) return v;
+    if (Array.isArray(v.aliases) && v.aliases.some(a => rosterNameKey(a) === k)) return v;
+  }
+  return null;
 }
 
 // (Claude msg 232 removed the roster-derived dining shrink floor that
@@ -280,11 +348,14 @@ export function mergeRosterIntoCatalogVenues(venues, classify) {
 
 // Is this meet placeable on the given trip date ('YYYY-MM-DD')? Suspended
 // meets never are. A limited-time meet is placeable only inside
-// [since, verifyBy] -- after verifyBy it stops until re-verified. With no
-// date given, an active meet is placeable (date-less callers keep their
-// legacy behavior; suspension still applies).
+// [since, verifyBy] -- after verifyBy it stops until re-verified. A meet
+// with a top-level debut `since` (not limited-time) is placeable only
+// on/after that date, with no upper bound. With no date given, an active
+// meet is placeable (date-less callers keep their legacy behavior;
+// suspension still applies).
 export function characterPlaceableOn(c, dateStr) {
   if (!c || c.status === 'suspended') return false;
+  if (dateStr && c.since && dateStr < c.since) return false;
   const lt = c.limitedTime;
   if (lt && dateStr) {
     if (lt.since && dateStr < lt.since) return false;
@@ -296,7 +367,7 @@ export function characterPlaceableOn(c, dateStr) {
 // Does this meet's window cover at least one of the given trip dates?
 export function characterCoversAnyDate(c, dateStrs) {
   if (!c || c.status === 'suspended') return false;
-  if (!c.limitedTime) return true;
+  if (!c.limitedTime && !c.since) return true;
   if (!Array.isArray(dateStrs) || !dateStrs.length) return true;
   return dateStrs.some(d => characterPlaceableOn(c, d));
 }
@@ -348,6 +419,8 @@ export function mergeRosterIntoCharacters(modelCharacters) {
     if (match.category != null) merged.category = match.category;
     if (match.limitedTime) merged.limitedTime = match.limitedTime;
     else delete merged.limitedTime;
+    if (match.since) merged.since = match.since;
+    else delete merged.since;
     if (match.status === 'suspended' || !merged.notes) merged.notes = match.notes || merged.notes || '';
     out.push(merged);
   }
@@ -364,6 +437,7 @@ export function mergeRosterIntoCharacters(modelCharacters) {
       rosterPinned: true,
     };
     if (r.limitedTime) entry.limitedTime = r.limitedTime;
+    if (r.since) entry.since = r.since;
     out.push(entry);
   }
   return out;
