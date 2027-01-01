@@ -117,6 +117,8 @@ jobs:
         run: node --test test/roster-layer.test.mjs
       - name: Show lineup windows suite (msg 294)
         run: node --test test/show-lineup.test.mjs
+      - name: Shows tab dated lineup suite
+        run: node --test test/shows-tab-lineup.test.mjs
       - name: Cache carry-forward + fixed floor suite (msgs 232/234)
         run: node --test test/cache-carry-forward.test.mjs
       - name: Cache force + stale consumers suite (msg 241)
