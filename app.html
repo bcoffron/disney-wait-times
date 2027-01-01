@@ -2596,15 +2596,6 @@ function tpcpParkTimeEpoch(dayIdx,iso,hour,min){
 }
 /* TPCP-STARTUP-DAYSTATE-END */
 
-const SHOWS=[
-  {name:'World of Color \u2014 Happiness!',park:'DCA',time:'~9:00\u20139:30 PM',days:'Nightly',hl:true,desc:'A 25-min water, light & projection show hosted by Joy from Inside Out. Reserved lagoon-side viewing areas offer the best view.'},
-  {name:'Fantasmic!',park:'Disneyland',time:'~9:00 PM & 10:30 PM',days:'Most nights',hl:true,desc:'Mickey battles Disney villains in a 22-min spectacular on the Rivers of America. Fire on water, live performers, projections, and pyrotechnics. The greatest nighttime show at any Disney park.'},
-  {name:'Paint the Night Parade',park:'Disneyland',time:'~8:30 PM & 10:30 PM',days:'Most nights',hl:true,desc:'1.5 million LED lights, 76 performers, iconic Disney/Pixar floats. Like a rock concert on wheels. The 2nd show is reversed and far less crowded.'},
-  {name:'Wondrous Journeys w/ Fireworks',park:'Disneyland',time:'~9:30 PM',days:'Fri\u2013Sun + peak nights',hl:false,desc:'Disney Animation tribute projected on Sleeping Beauty Castle and beyond with fireworks.'},
-  {name:'Wondrous Journeys \u2014 Projections',park:'Disneyland',time:'~9:30 PM',days:'Most weeknights',hl:false,desc:'Same show without fireworks. Beautiful castle projections. Weeknights typically get this projections-only version.'},
-  {name:'Shadows of Memory',park:'Disneyland',time:'~8:30\u201310:15 PM',days:'Nightly in Galaxy\u2019s Edge',hl:false,desc:"The Skywalker Saga projected on the spires of Batuu with John Williams\u2019 score. ~15 min. No reserved viewing needed."},
-];
-
 //    State                                                                  
 var apiKey='', curDay=0, curTab='schedule';
 var waits={}, waitLastFetch=0;
@@ -7227,71 +7218,178 @@ var ALL_RESTAURANTS=[
   {name:'Great Maple Modern American Eatery',park:'Pixar Place Hotel',type:'Table Service',area:'Pixar Place Hotel',res:'Recommended'},
 ];
 
-function renderShows(){
-  var sections=[
-    {
-      label:'Must-See Nighttime Shows',
-      shows:[
-        {name:'World of Color \u2014 Happiness!',park:'DCA',time:'~9:00\u20139:30 PM',days:'Nightly',must:true,desc:'A 25-min water, light & projection show at Paradise Gardens lagoon, hosted by Joy from Inside Out. Celebrates Disney/Pixar with fountains, fire, lasers and music. Reserved lagoon-side viewing areas offer the best view. One or two showings per night.'},
-        {name:'Fantasmic!',park:'Disneyland',time:'~9:00 PM & 10:30 PM',days:'Most nights',must:true,desc:'Mickey battles Disney villains in a 22-min spectacular on the Rivers of America. Fire on water, live performers on boats, projections, and pyrotechnics. The greatest nighttime show at any Disney park. Second show has shorter waits for viewing spots.'},
-        {name:'Paint the Night Parade',park:'Disneyland',time:'~8:30 PM & 10:30 PM',days:'Most nights through Aug 9',must:true,desc:'1.5 million LED lights, 76 performers, iconic Disney/Pixar floats. Like a rock concert on wheels. Part of the 70th Anniversary celebration. Two shows per night \u2014 2nd show is reversed route and far less crowded.'},
-        {name:'Wondrous Journeys \u2014 Fireworks',park:'Disneyland',time:'~9:30 PM',days:'Fri\u2013Sun + peak nights',must:true,desc:'Disney Animation tribute projected on Sleeping Beauty Castle, Main Street, and beyond with fireworks. Part of the 70th Anniversary celebration through Aug 9. Watch from the Castle hub for the best view.'},
-        {name:'Wondrous Journeys \u2014 Projections Only',park:'Disneyland',time:'~9:30 PM',days:'Most weeknights',must:false,desc:'Same beautiful show without fireworks. Weeknights typically get this projections-only version. Still worth watching from Main Street.'},
-      ]
-    },
-    {
-      label:'Daytime Shows & Parades',
-      shows:[
-        {name:'Celebrate Happy Cavalcade',park:'Disneyland',time:'Multiple times daily',days:'Through Aug 9, 2026',must:true,desc:'A festive 70th Anniversary cavalcade down Main Street featuring Mickey, Minnie, and their pals in special celebration outfits alongside Duffy and friends. Check the Disneyland app for exact times each morning \u2014 typically 3\u20134 times per day. Short, fun, and great for photos.'},
-                        {name:'Tapestry of Happiness',park:'Disneyland',time:'Nightly (dusk)',days:'Nightly through Aug 9',must:true,desc:'Nightly projection show on the facade of "it\u2019s a small world" \u2014 a beautiful tribute to the Sherman Brothers and the iconic song. Runs automatically at dusk, no reserved viewing needed. Easy to catch while walking by in the evening.'},
-      ]
-    },
-    {
-      label:'Galaxy\u2019s Edge Shows',
-      shows:[
-        {name:'Shadows of Memory',park:'Disneyland',time:'~8:30\u201310:15 PM',days:'Nightly in Galaxy\u2019s Edge',must:false,desc:'The Skywalker Saga projected on the spires of Batuu with John Williams\u2019 score. ~15 min ambient experience. No reserved viewing \u2014 just be in Galaxy\u2019s Edge when it starts. Great for Star Wars fans.'},
-        {name:'Fire of the Rising Moons',park:'Disneyland',time:'Synced with fireworks ~9:30 PM',days:'Fri\u2013Sun fireworks nights',must:false,desc:'The same Wondrous Journeys fireworks watched from inside Galaxy s Edge with Star Wars music playing. Best for hardcore Star Wars fans. From here you miss the castle projections on Main Street \u2014 the Main Street view is better for most guests.'},
-      ]
-    },
-    {
-      label:'DCA Entertainment',
-      shows:[
-        {name:'Live Entertainment \u2014 Avengers Campus & Pixar Pier',park:'DCA',time:'Throughout the day',days:'Daily',must:false,desc:'Various live performances throughout DCA including character moments in Avengers Campus, live music at Pixar Pier, and spontaneous entertainment. Check the Disneyland app each morning for the full schedule.'},
-      ]
-    },
-  ];
+//    Shows tab
+//    The tab renders from the SAME dated lineup the planner uses: the
+//    SHOWS section served inside park_intel_dl_dynamic -- the verified
+//    literal injected by api/cron-cache.js, mirrored server-side as
+//    DEFAULT_SHOWS in api/schedule-shows.js, read here through the one
+//    client accessor (getServedSection). There is deliberately NO
+//    client-side show list: the hand-maintained list this replaced went
+//    stale (last-season celebration framing, frozen end dates) while
+//    the planner moved to the dated lineup, so the tab and the plan
+//    disagreed. The
+//    window predicate below mirrors showRunsOn() in
+//    api/schedule-shows.js (parity pinned by
+//    test/shows-tab-lineup.test.mjs); callers pass ISO dates
+//    (tpcpRealDays), the only form the client produces.
+var _showTabLineup=null,_showTabLineupState='idle'; // idle|loading|ready|error
 
+function showTabRunsOn(show,dateISO){
+  if(!show) return false;
+  var iso=(typeof dateISO==='string'&&/^\d{4}-\d{2}-\d{2}/.test(dateISO))?dateISO.slice(0,10):null;
+  var lt=show.limitedTime;
+  var windowed=!!(show.runsFrom||show.runsUntil||(lt&&(lt.since||lt.verifyBy)));
+  if(!windowed) return true;
+  if(!iso) return false;
+  if(show.runsFrom&&iso<show.runsFrom) return false;
+  if(show.runsUntil&&iso>show.runsUntil) return false;
+  if(lt){
+    if(lt.since&&iso<lt.since) return false;
+    if(lt.verifyBy&&iso>lt.verifyBy) return false;
+  }
+  return true;
+}
+
+// Pure grouping for the tab: a show appears when it runs on ANY of the
+// trip's dates. tipOnly entries group as tips -- they carry no
+// showtimes and are never presented as a timed show. Daytime entries
+// group apart from the nighttime lineup.
+function showTabSections(shows,dates){
+  var list=Array.isArray(shows)?shows:[];
+  var ds=Array.isArray(dates)?dates:[];
+  // No known dates: evaluate against one unknown date, exactly the
+  // server's gate-safe rule -- unwindowed entries run, windowed ones
+  // need a known date inside their window.
+  var eff=ds.length?ds:[null];
+  var night=[],day=[],tips=[];
+  list.forEach(function(sh){
+    if(!sh||!sh.name) return;
+    var runs=false;
+    for(var i=0;i<eff.length;i++){ if(showTabRunsOn(sh,eff[i])){ runs=true; break; } }
+    if(!runs) return;
+    if(sh.tipOnly) tips.push(sh);
+    else if(sh.daytime) day.push(sh);
+    else night.push(sh);
+  });
+  var out=[];
+  if(night.length) out.push({label:'Nighttime Shows',shows:night});
+  if(day.length) out.push({label:'Daytime Shows & Parades',shows:day});
+  if(tips.length) out.push({label:'Limited-Time Tips',shows:tips});
+  return out;
+}
+
+function showTabDateLabel(iso){
+  var m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso||''));
+  if(!m) return '';
+  var MO=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  return MO[parseInt(m[2],10)-1]+' '+parseInt(m[3],10)+', '+m[1];
+}
+
+function showTabDaysLabel(sh){
+  var lt=sh.limitedTime;
+  if(lt&&(lt.since||lt.verifyBy)){
+    if(lt.since&&lt.verifyBy) return 'Limited time \u00b7 '+showTabDateLabel(lt.since)+' \u2013 '+showTabDateLabel(lt.verifyBy);
+    if(lt.since) return 'Limited time \u00b7 from '+showTabDateLabel(lt.since);
+    return 'Limited time \u00b7 through '+showTabDateLabel(lt.verifyBy);
+  }
+  if(sh.runsFrom&&sh.runsUntil) return showTabDateLabel(sh.runsFrom)+' \u2013 '+showTabDateLabel(sh.runsUntil);
+  if(sh.runsFrom) return 'From '+showTabDateLabel(sh.runsFrom);
+  if(sh.runsUntil) return 'Through '+showTabDateLabel(sh.runsUntil);
+  return sh.daytime?'Daily':'Nightly';
+}
+
+function showTabTypeLabel(t){
+  if(t==='fireworks') return 'Fireworks';
+  if(t==='parade') return 'Parade';
+  if(t==='spectacular') return 'Nighttime spectacular';
+  return 'Show';
+}
+
+function showTabDescFallback(sh){
+  var where=(String(sh.park).toUpperCase()==='DCA')?'California Adventure':'Disneyland';
+  return showTabTypeLabel(sh.type)+' at '+where+'.';
+}
+
+function showTabEsc(s){
+  return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function fetchShowTabLineup(){
+  if(_showTabLineupState==='loading'||_showTabLineupState==='ready') return;
+  _showTabLineupState='loading';
+  var base=(typeof SYNC_BASE!=='undefined'&&SYNC_BASE)?SYNC_BASE:'https://app.themeparkcopilot.com';
+  fetch(base+'/api/cache?key=park_intel_dl_dynamic&t='+Date.now())
+    .then(function(r){return r.json();})
+    .then(function(res){
+      var sd=(typeof getServedSection==='function')?getServedSection(res&&res.data,'SHOWS'):undefined;
+      _showTabLineup=(sd&&Array.isArray(sd.shows))?sd.shows:[];
+      _showTabLineupState='ready';
+      renderShows();
+    })
+    .catch(function(){ _showTabLineupState='error'; renderShows(); });
+}
+
+function renderShows(){
+  var _sc=document.getElementById('showsContent'); if(!_sc) return;
   var html='<div style="padding:4px 0 10px;font-size:12px;color:var(--text-muted);line-height:1.6;padding:10px 0 14px">'
     +'<b style="color:var(--text)">Tip:</b> Exact show times change daily. Check the <b style="color:var(--blue)">Disneyland app \u2192 Entertainment</b> each morning for today\'s schedule. Times below are typical but not guaranteed.'
     +'</div>';
 
+  if(_showTabLineupState==='error'){
+    // Reset to idle so the next open of the tab retries the fetch.
+    _showTabLineupState='idle';
+    _sc.innerHTML=html+'<div style="padding:6px 0;font-size:13px;color:var(--text-muted)">Could not load the show lineup. Check your connection and reopen this tab.</div>';
+    return;
+  }
+  if(_showTabLineupState!=='ready'){
+    _sc.innerHTML=html+'<div style="padding:6px 0;font-size:13px;color:var(--text-muted)">Loading shows\u2026</div>';
+    fetchShowTabLineup();
+    return;
+  }
+
+  var dates=[],rangeLabel='';
+  try{
+    var rd=tpcpRealDays();
+    dates=rd.map(function(d){return d.iso;});
+    if(rd.length) rangeLabel=tpcpTripRangeLabel();
+  }catch(e){}
+  if(!dates.length){
+    var n=new Date();
+    dates=[n.getFullYear()+'-'+String(n.getMonth()+1).padStart(2,'0')+'-'+String(n.getDate()).padStart(2,'0')];
+  }
+  if(rangeLabel){
+    html+='<div style="font-size:12px;color:var(--text-muted);padding:0 0 10px">Lineup for your trip: '+showTabEsc(rangeLabel)+'</div>';
+  }
+
+  var sections=showTabSections(_showTabLineup,dates);
+  if(!sections.length){
+    html+='<div style="padding:6px 0;font-size:13px;color:var(--text-muted)">No shows in the current lineup for these dates.</div>';
+  }
   sections.forEach(function(sec){
     html+='<div class="sec-hdr"><div class="sec-lbl">'+sec.label+'</div><div class="sec-line"></div></div>';
     sec.shows.forEach(function(s){
-      var pc=s.park==='DCA'?'var(--blue)':'var(--gold)';
-      html+='<div class="show-card'+(s.must?' hl':'')+'">'
-        +'<div class="show-name">'+s.name+(s.must?' <span style="font-size:10px;background:var(--gold-dim);color:var(--gold);padding:1px 6px;border-radius:99px;vertical-align:middle">must-see</span>':'')+'</div>'
+      var isDCA=String(s.park).toUpperCase()==='DCA';
+      var parkLabel=isDCA?'DCA':'Disneyland';
+      var pc=isDCA?'var(--blue)':'var(--gold)';
+      html+='<div class="show-card">'
+        +'<div class="show-name">'+showTabEsc(s.name)+'</div>'
         +'<div class="show-meta">'
-        +'<span class="show-tag" style="background:rgba(96,165,250,.1);color:'+pc+'">'+s.park+'</span>'
-        +'<span class="show-tag" style="background:var(--purple-bg);color:var(--purple)">'+s.time+'</span>'
-        +'<span class="show-tag" style="background:rgba(139,143,168,.1);color:var(--text-muted)">'+s.days+'</span>'
+        +'<span class="show-tag" style="background:rgba(96,165,250,.1);color:'+pc+'">'+parkLabel+'</span>';
+      if(s.tipOnly){
+        html+='<span class="show-tag" style="background:var(--purple-bg);color:var(--purple)">Tip</span>';
+      } else if(s.showtimes&&s.showtimes.length){
+        html+='<span class="show-tag" style="background:var(--purple-bg);color:var(--purple)">'+showTabEsc(s.showtimes.join(' & '))+'</span>';
+      } else if(s.daytime){
+        html+='<span class="show-tag" style="background:var(--purple-bg);color:var(--purple)">Daytime</span>';
+      }
+      html+='<span class="show-tag" style="background:rgba(139,143,168,.1);color:var(--text-muted)">'+showTabEsc(showTabDaysLabel(s))+'</span>'
         +'</div>'
-        +'<div class="show-desc">'+s.desc+'</div>'
+        +'<div class="show-desc">'+showTabEsc(s.note||showTabDescFallback(s))+'</div>'
         +'</div>';
     });
   });
 
-  html+='';
-
-  var _sc=document.getElementById('showsContent');if(_sc)_sc.innerHTML=html;
-
-  // Morning refresh - re-render once per day
-  var today=new Date().toDateString();
-  var lastShowCheck='';
-  try{lastShowCheck=localStorage.getItem('last_show_check')||'';}catch(e){}
-  if(lastShowCheck!==today){
-    try{localStorage.setItem('last_show_check',today);}catch(e){}
-  }
+  _sc.innerHTML=html;
 }
 
 //    Nav                                                                    
