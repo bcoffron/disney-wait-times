@@ -125,12 +125,51 @@ function jsonResp(text) {
 function closureEntry(name) {
   return [{ name, park: 'DL', land: 'Testland', status: 'closed_for_refurbishment', closeDate: null, reopenDate: null, reopenConfidence: 'unknown', note: 'test entry' }];
 }
+// Fixture build stamps are NOW-RELATIVE on purpose. The fanout's
+// staleness test (buildAllSections -> isStale in api/cron-cache.js,
+// for a section whose meta carries no expires_at) rebuilds a section
+// when its age is negative (a stamp in the future) or greater than
+// the key's EXPIRY_DAYS -- park_intel_dl_dynamic: 30 days. A fixed
+// calendar stamp is a time bomb: the original fixed dates (base
+// 2026-11-26, Thursday sections 2026-12-17) crossed the 30-day line
+// on 2026-12-26 and turned this suite red with no code change -- the
+// fanout suddenly tried to heal DINING_CLOSURES (from the stale
+// base's stamp), CURRENT_LL_PRICING and TRIP_CONTEXT alongside
+// SPECIAL_EVENTS, and the one scripted Anthropic response ran out.
+// The offsets sit inside BOTH bounds of their windows at any run
+// date and any time of day:
+//  - base (10 days) and Thursday (4 days) stamps are FRESH: in the
+//    past (> 0 days old) and younger than the 30-day expiry (< 30),
+//    so the fanout leaves those sections alone and only the flush's
+//    merge-onto-a-fresh-read protection is exercised. Thursday is
+//    newer than the base because Thursday's builds landed on top of
+//    the older snapshot.
+//  - the SPECIAL_EVENTS stamp (45 days) is STALE: older than the
+//    30-day expiry (> 30), making it the one section the fanout
+//    heals. Section staleness has no upper age bound in the fanout
+//    path (the 60-day age-out applies to catalog venues, not
+//    sections); 45 keeps it the stalest stamp in the fixture
+//    without inventing an ancient history.
+// Do not "simplify" these back to fixed dates or a single shared
+// offset -- each stamp's window is the scenario. The single-section
+// cases below use the same stamps but never consult section age (an
+// explicit &section= build always builds), so the offsets bind only
+// the fanout cases. (Same now-relative pattern as PR #213 in
+// cache-carry-forward.test.mjs.)
+function isoDaysAgo(n, hhmmss) {
+  return new Date(Date.now() - n * 86400000).toISOString().slice(0, 10) + 'T' + hhmmss + 'Z';
+}
+const BASE_STAMP = isoDaysAgo(10, '04:30:54.647');        // the pre-Thursday base snapshot
+const THU_CLOSURES_STAMP = isoDaysAgo(4, '04:01:07.023'); // Thursday 04:00 build
+const THU_CURRENT_STAMP = isoDaysAgo(4, '04:15:52.965');  // Thursday 04:15 build
+const THU_DINING_STAMP = isoDaysAgo(4, '04:30:59.227');   // Thursday 04:30 build
+const STALE_EVENTS_STAMP = isoDaysAgo(45, '04:00:00.000'); // the one stale section
 function dynBlob(sections, meta) {
-  return { built_at: '2026-11-26T04:30:54.647Z', park: 'Disneyland', cache_type: 'dynamic', trip_code: 'BCDIS2026', sections, section_meta: meta, last_section_built: 'DINING_CLOSURES', last_updated: '2026-11-26T04:30:54.647Z', sections_built: Object.keys(meta).length };
+  return { built_at: BASE_STAMP, park: 'Disneyland', cache_type: 'dynamic', trip_code: 'BCDIS2026', sections, section_meta: meta, last_section_built: 'DINING_CLOSURES', last_updated: BASE_STAMP, sections_built: Object.keys(meta).length };
 }
 function oldMeta() {
   const m = {};
-  for (const n of DYNAMIC_SECTIONS) m[n] = { built: true, length: 100, built_at: '2026-11-26T04:30:54.647Z' };
+  for (const n of DYNAMIC_SECTIONS) m[n] = { built: true, length: 100, built_at: BASE_STAMP };
   return m;
 }
 function runSection(section) {
@@ -210,17 +249,17 @@ test('sweep-style fanout heal on a stale base cannot drop thursday sections', as
   // Store state AFTER Thursday: DINING_CLOSURES carries the new build.
   const sections = { CLOSURES: closureEntry('THU CLOSURES'), CURRENT_CLOSURES: 'THU CURRENT TEXT: prose rundown.', DINING_CLOSURES: closureEntry('THU DINING'), SPECIAL_EVENTS: 'old events', CURRENT_LL_PRICING: 'old pricing', TRIP_CONTEXT: 'old context' };
   const meta = oldMeta();
-  meta.DINING_CLOSURES = { built: true, length: 100, built_at: '2026-12-17T04:30:59.227Z' };
-  meta.CLOSURES = { built: true, length: 100, built_at: '2026-12-17T04:01:07.023Z' };
-  meta.CURRENT_CLOSURES = { built: true, length: 100, built_at: '2026-12-17T04:15:52.965Z' };
+  meta.DINING_CLOSURES = { built: true, length: 100, built_at: THU_DINING_STAMP };
+  meta.CLOSURES = { built: true, length: 100, built_at: THU_CLOSURES_STAMP };
+  meta.CURRENT_CLOSURES = { built: true, length: 100, built_at: THU_CURRENT_STAMP };
   // SPECIAL_EVENTS is the one stale section the fanout will heal.
-  meta.SPECIAL_EVENTS = { built: true, length: 100, built_at: '2026-10-01T04:00:00.000Z' };
+  meta.SPECIAL_EVENTS = { built: true, length: 100, built_at: STALE_EVENTS_STAMP };
   seed(DYN, { data: dynBlob(sections, meta), ts: Date.now() });
 
   // The fanout's reads are served the base from BEFORE Thursday's
   // DINING_CLOSURES write (old body, old etag), for its first two reads.
   const staleSections = { ...sections, DINING_CLOSURES: closureEntry('OLD DINING') };
-  const staleMeta = { ...meta, DINING_CLOSURES: { built: true, length: 100, built_at: '2026-11-26T04:30:54.647Z' } };
+  const staleMeta = { ...meta, DINING_CLOSURES: { built: true, length: 100, built_at: BASE_STAMP } };
   staleArm.set(DYN, { body: JSON.stringify({ data: dynBlob(staleSections, staleMeta), ts: Date.now() }), etag: 'etag-stale-base', serves: 2 });
 
   anthropicScript = [jsonResp('Fresh special events guidance for the season: ticketed evenings, seasonal overlays, and the parade schedule changes guests should plan around this month, described in full.')];
