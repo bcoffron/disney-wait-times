@@ -4,6 +4,7 @@ import { list } from '@vercel/blob';
 import { registryReadKeys } from './lib/salt-paths.js';
 import { normalizeCloseMin } from './lib/park-hours.js';
 import { characterCoversAnyDate, LIMITED_TIME_CARD_NOTE } from './lib/roster.js';
+import { showRunsOn, showSeatAble } from './schedule-shows.js';
 import { flattenServedSections, cacheResponseData } from './lib/cache-sections.js';
 
 // --- Registry-backed trip-code validation (Oct 2026 lockdown) ---
@@ -430,6 +431,26 @@ export default async function handler(req, res) {
           const tripCtx = (cacheCtx.TRIP_CONTEXT || '').substring(0, 600);
 const parkHours = (cacheCtx.PARK_HOURS || '').substring(0, 800);
 const showEnt = (cacheCtx.SHOW_AND_ENTERTAINMENT || '').substring(0, 1200);
+// LIMITED-TIME SHOW TIPS (Jan 2027 watch, Claude msg 294): a tipOnly SHOWS
+// entry (a show Disney has announced but published no showtimes for --
+// The Muppets Take Carthay Circle) is offered as a TIP, never as a timed
+// show slot, and only on dates inside its limitedTime window. The gate is
+// enforced HERE, server-side, against this day's date: the block below
+// reaches the model only when this day is in-window, so a plan for an
+// earlier date never sees the show's name from us at all.
+const _showTipBlock = (function () {
+  try {
+    if (!_parkDateISO) return '';
+    const _sd = typeof cacheCtx.SHOWS === 'string' ? JSON.parse(cacheCtx.SHOWS) : cacheCtx.SHOWS;
+    const _arr = (_sd && Array.isArray(_sd.shows)) ? _sd.shows : [];
+    const _tips = _arr.filter(s => s && s.name && s.tipOnly && showRunsOn(s, _parkDateISO));
+    if (!_tips.length) return '';
+    return '\n\n=== LIMITED-TIME TIP FOR THIS DAY ===\n' + _tips.map(s =>
+      '- ' + s.name + ' (' + (String(s.park).toUpperCase() === 'DCA' ? 'Disney California Adventure' : 'Disneyland') + '): ' + (s.note || '') +
+      ' Offer this ONCE as a tip -- in a tip slot, or as a note on the evening -- never as the timed show pick, and never state a time for it; tell guests to confirm tonight\'s showtime in the Disneyland app.'
+    ).join('\n');
+  } catch (e) { return ''; }
+})();
 const parkHopStrategy = (cacheCtx.PARK_HOP_STRATEGY || '').substring(0, 600);
 // DINING_INTEL: verified current restaurant list from cache (Issue 1)
 const diningIntel = (cacheCtx.DINING_INTEL || '').substring(0, 6000);
@@ -816,7 +837,8 @@ console.log('[generateschedule] allUsedDining (cross-day dedup):', JSON.stringif
           const _fillCtx = parkIntelContext
             + '\n\n=== VERIFIED DINING (choose venues ONLY from this list) ===\n' + diningIntel
             + ((charContext && charContext.trim()) ? '\n\n=== CHARACTER MEETS (from cache) ===\n' + charContext : '')
-            + (_resvNames.length ? '\n\n=== GUEST RESERVATIONS (confirmed in onboarding) ===\n' + _resvNames.join('; ') + '\nSeat a listed venue as that meal card when its day/time matches this day, and note it is their reservation. These are the ONLY sit-down venues allowed in the schedule.' : '');
+            + (_resvNames.length ? '\n\n=== GUEST RESERVATIONS (confirmed in onboarding) ===\n' + _resvNames.join('; ') + '\nSeat a listed venue as that meal card when its day/time matches this day, and note it is their reservation. These are the ONLY sit-down venues allowed in the schedule.' : '')
+            + _showTipBlock;
           const _heightNote = !_heightActive ? null
             : _soloHeight ? 'HEIGHT -- SOLO GUEST: this guest is traveling SOLO and the shortest rider is ' + _minH + 'in tall (onboarding bracket). Never choose a ride whose height requirement exceeds ' + _minH + 'in -- with no second adult there is no rider swap, so an over-height ride is a wasted stop.'
             : 'HEIGHT: the shortest rider in this group is ' + _minH + 'in tall (onboarding bracket). Rides with a height requirement above ' + _minH + 'in are rider-swap stops for this group -- present them that way, never as whole-group rides.';
@@ -892,11 +914,18 @@ console.log('[generateschedule] allUsedDining (cross-day dedup):', JSON.stringif
           // Real show names for show-slot backfill (dynamic SHOWS section), with the
           // guest's wanted shows preferred. Without this the backfill can only emit
           // a generic 'Nighttime spectacular' card.
+          // Dated-lineup gate (Jan 2027 watch, Claude msg 294): only shows
+          // that RUN on this day and can be SEATED (published showtimes,
+          // not tipOnly) become picks -- a superseded edition (World of
+          // Color - Happiness! after Feb 18, 2027) can never be seated
+          // beside its replacement, and the tipOnly Muppets show is never
+          // a timed pick. _parkDateISO is this day's date; showRunsOn is
+          // gate-safe when it is missing (windowed entries drop out).
           let _showPicks = [];
           try {
             const _sd = typeof cacheCtx.SHOWS === 'string' ? JSON.parse(cacheCtx.SHOWS) : cacheCtx.SHOWS;
             const _arr = (_sd && Array.isArray(_sd.shows)) ? _sd.shows : [];
-            _showPicks = _arr.filter(s => s && s.name).map(s => ({ name: String(s.name), park: (String(s.park).toUpperCase() === 'DCA' ? 'DCA' : 'DL') }));
+            _showPicks = _arr.filter(s => s && s.name && showSeatAble(s) && showRunsOn(s, _parkDateISO)).map(s => ({ name: String(s.name), park: (String(s.park).toUpperCase() === 'DCA' ? 'DCA' : 'DL'), tipOnly: !!s.tipOnly, hasTimes: Array.isArray(s.showtimes) && s.showtimes.length > 0 }));
           } catch (e) {}
           const _photoSpots = await getPhotoOpsIntel();
           const _fallbackFor = (slot, fb) => deterministicBackfill(slot, {

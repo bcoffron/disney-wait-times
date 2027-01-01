@@ -1,4 +1,4 @@
-import { assignShowsAcrossDays, applyShowAssignment, isFireworksNight, normShowName, DEFAULT_SHOWS } from '../api/schedule-shows.js';
+import { assignShowsAcrossDays, applyShowAssignment, isFireworksNight, normShowName, DEFAULT_SHOWS, showRunsOn, showSeatAble } from '../api/schedule-shows.js';
 
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) { pass++; } else { fail++; console.log('  FAIL: ' + m); } };
@@ -82,6 +82,21 @@ const Ddisp = assignShowsAcrossDays({ days: [
 ok(Ddisp[2].some(s => /Wondrous Journeys/.test(s.name) && s.type==='fireworks'), 'display-date Jun 30 -> Wondrous Journeys fireworks assigned on Day 3');
 ok(Ddisp[0].some(s=>/World of Color/.test(s.name)) && Ddisp[1].some(s=>/Fantasmic/.test(s.name)) && Ddisp[2].some(s=>/Paint the Night/.test(s.name)), 'display-date assignment matches ISO assignment');
 ok(isFireworksNight('Jun 30, 2026', DEFAULT_SHOWS.fireworksRule) === true, 'isFireworksNight parses display format');
+
+console.log('== dated lineup windows (Jan 2027 watch, msg 294) ==');
+const _wocOld = DEFAULT_SHOWS.shows.find(s => s.name === 'World of Color - Happiness!');
+const _wocNew = DEFAULT_SHOWS.shows.find(s => s.name === 'World of Color');
+ok(showRunsOn(_wocOld, '2027-02-18') === true && showRunsOn(_wocOld, '2027-02-19') === false, 'Happiness! ends Feb 18, 2027');
+ok(showRunsOn(_wocNew, '2027-02-18') === false && showRunsOn(_wocNew, '2027-02-19') === true, 'original World of Color from Feb 19, 2027');
+const _mup = DEFAULT_SHOWS.shows.find(s => /Muppets/.test(s.name));
+ok(showSeatAble(_mup) === false, 'Muppets is never seatable (tipOnly, no showtimes)');
+ok(showRunsOn(_mup, '2027-02-19') === true && showRunsOn(_mup, '2027-03-02') === true && showRunsOn(_mup, '2027-03-03') === false, 'Muppets window = [Feb 19, Mar 2, 2027]');
+const _dcaDay = (dateISO) => ({ dayIndex: 0, dateISO, blocks: [{ park: 'DCA', startMin: 480, endMin: 1440 }], vip: null });
+const _feb13 = assignShowsAcrossDays({ days: [_dcaDay('2027-02-13')], showsData: null });
+ok(_feb13[0].some(s => /Happiness/.test(s.name)), 'Feb 13, 2027 DCA night = World of Color - Happiness!');
+const _feb25 = assignShowsAcrossDays({ days: [_dcaDay('2027-02-25')], showsData: null });
+ok(_feb25[0].some(s => s.name === 'World of Color'), 'Feb 25, 2027 DCA night = original World of Color');
+ok(!_feb25[0].some(s => /Muppets/.test(s.name)), 'Muppets never assigned as a timed show');
 
 console.log(fail === 0 ? ('ALL ' + pass + ' SHOW TESTS PASS') : (pass + ' pass / ' + fail + ' FAIL'));
 process.exit(fail === 0 ? 0 : 1);

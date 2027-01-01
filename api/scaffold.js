@@ -4039,7 +4039,12 @@ export function deterministicBackfill(slot, ctx) {
     // only when nothing fresh fits the park.
     const skipK = new Set((ctx.skipShows || []).map(s => normName(s)).filter(Boolean));
     const priorK = new Set((ctx.priorShows || []).map(s => normName(s)).filter(Boolean));
-    const inPark = shows.filter(s => s && s.name && inSlotPark(s.park) && !usedNames.has(String(s.name).toLowerCase()) && !showKeyInSet(skipK, normName(s.name)));
+    // A tipOnly entry (announced, no published showtimes -- offered as a
+    // tip, never a timed slot) or an entry with no showtimes is never
+    // seated as the show, whatever feeder supplied the list (Jan 2027,
+    // Claude msg 294). Entries from older feeders carry neither flag and
+    // keep their legacy behavior.
+    const inPark = shows.filter(s => s && s.name && !s.tipOnly && s.hasTimes !== false && inSlotPark(s.park) && !usedNames.has(String(s.name).toLowerCase()) && !showKeyInSet(skipK, normName(s.name)));
     const isWanted = (s) => wantedK.some(w => { const sn = normName(s.name); return sn === w || sn.startsWith(w) || w.startsWith(sn); });
     const fresh = inPark.filter(s => !showKeyInSet(priorK, normName(s.name)));
     const pick = fresh.find(isWanted) || fresh[0] || inPark.find(isWanted) || inPark[0];

@@ -14,19 +14,57 @@
 import { whichParkAt, parseHourMin } from './schedule-engine.js';
 
 // --- verified seed (FALLBACK only; cache SHOWS is the source of truth when present) ---
-// Disneyland Resort 70th window (through ~Aug 2026). Showtimes are TYPICAL summer
-// times; exact nightly times vary and are confirmed in-app day-of.
+// Mirrors the SHOWS literal injected by api/cron-cache.js (the two are
+// pinned deep-equal by test/show-lineup.test.mjs). Dated entries carry
+// runsFrom / runsUntil windows (Jan 2027 watch, Claude msg 294): a
+// superseded show and its replacement never read as simultaneous facts.
+// Showtimes are TYPICAL times; exact nightly times vary and are confirmed
+// in-app day-of.
 export const DEFAULT_SHOWS = {
   shows: [
-    { name: 'World of Color - Happiness!', park: 'DCA', type: 'spectacular', showtimes: ['9:00 PM'] },
+    { name: 'World of Color - Happiness!', park: 'DCA', type: 'spectacular', showtimes: ['9:00 PM'], runsUntil: '2027-02-18' },
+    { name: 'World of Color', park: 'DCA', type: 'spectacular', showtimes: ['9:00 PM'], runsFrom: '2027-02-19', note: 'The original World of Color returns Feb 19, 2027, replacing the Happiness! edition.' },
     { name: 'Fantasmic!',                  park: 'DL',  type: 'spectacular', showtimes: ['9:00 PM', '10:30 PM'] },
-    { name: 'Wondrous Journeys',           park: 'DL',  type: 'fireworks',   showtimes: ['9:35 PM'] },
-    { name: 'Paint the Night Parade',      park: 'DL',  type: 'parade',      showtimes: ['8:45 PM'] }
+    { name: 'Wondrous Journeys',           park: 'DL',  type: 'fireworks',   showtimes: ['9:35 PM'], runsUntil: '2027-02-18' },
+    { name: 'Remember... Dreams Come True', park: 'DL', type: 'fireworks',   showtimes: ['9:35 PM'], runsFrom: '2027-02-19', note: 'Returns Feb 19, 2027 as the Disneyland fireworks show, replacing Wondrous Journeys.' },
+    { name: 'Paint the Night Parade',      park: 'DL',  type: 'parade',      showtimes: ['8:45 PM'] },
+    { name: 'Magic Happens',               park: 'DL',  type: 'parade',      daytime: true, showtimes: [], runsFrom: '2027-05-25', note: 'Daytime parade -- returns May 25, 2027 with a new Encanto float. Daytime only: never a nighttime show pick.' },
+    { name: 'The Muppets Take Carthay Circle', park: 'DCA', type: 'spectacular', tipOnly: true, showtimes: [], limitedTime: { since: '2027-02-19', verifyBy: '2027-03-02' }, note: 'Limited-time nighttime projection show on the Carthay Circle Restaurant facade (Buena Vista Street), from Feb 19, 2027. Disney has not published showtimes: offer it as a tip only, never as a timed show.' }
   ],
   // Fireworks cadence: nightly in peak summer, weekends (Fri-Sun) otherwise.
   // Verified: nightly @ 9:35 PM ~2026-05-22 through ~2026-08-09.
   fireworksRule: { summerNightlyStart: '2026-05-22', summerNightlyEnd: '2026-08-09' }
 };
+
+// Does this show entry run on the given date ('YYYY-MM-DD')? An entry
+// with no window fields runs on every date. Windowed entries need a
+// KNOWN date inside the window -- with no usable date they do not run
+// (gate-safe: an undated plan never names a dated show). A limitedTime
+// entry (the roster's shape: { since, verifyBy }) runs only inside
+// [since, verifyBy]; after verifyBy it stops until re-verified.
+export function showRunsOn(show, dateISO) {
+  if (!show) return false;
+  const iso = toISO(dateISO);
+  const lt = show.limitedTime;
+  const windowed = !!(show.runsFrom || show.runsUntil || (lt && (lt.since || lt.verifyBy)));
+  if (!windowed) return true;
+  if (!iso) return false;
+  if (show.runsFrom && iso < show.runsFrom) return false;
+  if (show.runsUntil && iso > show.runsUntil) return false;
+  if (lt) {
+    if (lt.since && iso < lt.since) return false;
+    if (lt.verifyBy && iso > lt.verifyBy) return false;
+  }
+  return true;
+}
+
+// Can this entry ever be SEATED as a timed show? tipOnly entries (no
+// published showtimes -- offered as a tip, never a timed slot) and
+// entries with no showtimes at all (e.g. a daytime parade carried for
+// intel) are never seated.
+export function showSeatAble(show) {
+  return !!(show && !show.tipOnly && Array.isArray(show.showtimes) && show.showtimes.length > 0);
+}
 
 const EVENING_MIN = 17 * 60; // 1020 -- a nighttime show starts at/after 5 PM
 const MIN_GAP = 45;          // two shows on one night must be >= 45 min apart
@@ -93,7 +131,10 @@ export function assignShowsAcrossDays({ days, showsData, skipNames, wantNames })
   // WANT = priority bump in assignment. No-repeat + spread are inherent (each pool show placed once).
   const _skipSet = new Set((skipNames || []).map(normShowName));
   const _wantSet = new Set((wantNames || []).map(normShowName));
-  const _pool = (data.shows || []).filter(s => s && s.name && !_skipSet.has(normShowName(s.name)));
+  // Only seatable entries enter the pool (tipOnly / no-showtime entries
+  // are intel, never timed shows), and each entry is feasible only on
+  // days inside its runsFrom/runsUntil/limitedTime window.
+  const _pool = (data.shows || []).filter(s => s && s.name && showSeatAble(s) && !_skipSet.has(normShowName(s.name)));
   const out = {};
   const dateByIdx = {};
   (days || []).forEach(d => { out[d.dayIndex] = []; dateByIdx[d.dayIndex] = toISO(d.dateISO) || ''; });
@@ -102,6 +143,7 @@ export function assignShowsAcrossDays({ days, showsData, skipNames, wantNames })
   const feas = _pool.map(show => {
     const options = [];
     (days || []).forEach(d => {
+      if (!showRunsOn(show, d.dateISO)) return;
       if (show.type === 'fireworks' && !isFireworksNight(d.dateISO, fireworksRule)) return;
       const st = feasibleShowtime(show, d);
       if (st) options.push({ dayIndex: d.dayIndex, min: st.min, label: st.label });
