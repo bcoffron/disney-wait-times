@@ -71,10 +71,12 @@ async function handler(req, res) {
       return res.status(500).json({ error: 'Could not save email' });
     }
 
-    // Welcome email DISABLED (Beau's ruling, 2027-01-01): the current template
-    // has no unsubscribe mechanism and no postal address. Do not re-enable until
-    // a compliant template exists; re-enable by setting WELCOME_EMAIL_ENABLED=1
-    // in the Vercel project environment. Signup/contact creation is unaffected.
+    // Welcome email DISABLED (Beau's ruling, 2027-01-01): the template body
+    // copy is Beau-approved (2027-01-01), but the template still has no working
+    // unsubscribe link and no postal address. Do not re-enable until both are
+    // added (Claude msg 313 safeguard); re-enable by setting
+    // WELCOME_EMAIL_ENABLED=1 in the Vercel project environment.
+    // Signup/contact creation is unaffected.
     if (process.env.WELCOME_EMAIL_ENABLED === '1') try {
       await fetch('https://api.resend.com/emails', {
         method: 'POST',
@@ -85,7 +87,7 @@ async function handler(req, res) {
           subject: "You\u2019re on the list \u2014 Theme Park Co-Pilot",
           html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:32px 24px;background:#071E25;color:#fff;border-radius:12px;">
             <div style="font-size:26px;font-weight:900;color:#fff;margin-bottom:10px;">Smarter days.<br><span style="color:#F5A623;">More magic.</span></div>
-            <p style="font-size:14px;color:rgba(255,255,255,0.55);line-height:1.65;">You're on the early access list. We'll email you the moment Theme Park Co-Pilot launches.</p>
+            <p style="font-size:14px;color:rgba(255,255,255,0.55);line-height:1.65;">Thanks for joining the Theme Park Co-Pilot launch list. We'll email you when the app launches. You can unsubscribe at any time.</p>
             <p style="font-size:11px;color:rgba(255,255,255,0.25);">Questions? <a href="mailto:hello@themeparkcopilot.com" style="color:rgba(255,255,255,0.4);">hello@themeparkcopilot.com</a></p>
           </div>`,
         }),
