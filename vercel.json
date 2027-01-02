@@ -172,6 +172,14 @@
       "destination": "/api/not-found"
     },
     {
+      "source": "/api/vipnotes",
+      "destination": "/api/not-found"
+    },
+    {
+      "source": "/api/config",
+      "destination": "/api/not-found"
+    },
+    {
       "source": "/.git/:path*",
       "destination": "/api/not-found"
     },
