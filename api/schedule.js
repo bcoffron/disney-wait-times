@@ -1,17 +1,6 @@
-import Pusher from 'pusher';
 import { put, list } from '@vercel/blob';
 
 const SCHEDULE_BLOB_KEY = 'twize/current_schedule.json';
-
-function getPusher() {
-  return new Pusher({
-    appId: process.env.PUSHER_APP_ID,
-    key: process.env.PUSHER_KEY,
-    secret: process.env.PUSHER_SECRET,
-    cluster: process.env.PUSHER_CLUSTER,
-    useTLS: true
-  });
-}
 
 /// In-memory cache — warm on first GET, evicted on cold start
 let scheduleStore = null;
@@ -64,14 +53,6 @@ export default async function handler(req, res) {
         console.error('[schedule] blob write error:', blobErr.message);
         // Non-fatal -- in-memory write still succeeded
       }
-      try {
-        const pusher = getPusher();
-        const dayIdx = body.dayIndex !== undefined ? body.dayIndex : 0;
-        await pusher.trigger('trip-sync', 'schedule-updated', {
-          day: dayIdx,
-          schedule: scheduleStore
-        });
-      } catch(pe) { console.error('Pusher error', pe.message); }
       return res.status(200).json({ ok: true, updated: lastUpdated });
     } catch (e) {
       return res.status(400).json({ error: e.message });

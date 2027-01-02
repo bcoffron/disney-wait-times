@@ -12,7 +12,6 @@
     "bcryptjs": "^2.4.3",
     "busboy": "^1.6.0",
     "jsonwebtoken": "^9.0.0",
-    "pusher": "^5.2.0",
     "resend": "^4.0.0",
     "web-push": "^3.6.7"
   },
