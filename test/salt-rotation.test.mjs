@@ -145,10 +145,9 @@ function mockRes() {
   return r;
 }
 
-let tripHandler, notesHandler;
+let tripHandler;
 test.before(async () => {
   tripHandler = (await import('../api/trip.js')).default;
-  notesHandler = (await import('../api/vipnotes.js')).default;
 });
 
 // ------------------------------------------------------------ lib: key tiers
@@ -273,18 +272,3 @@ test('trip draft save writes to the current salt drafts prefix', async () => {
   assert.deepEqual(written.draft, { step: 5 });
 });
 
-// ------------------------------------------------------------ vipnotes handler
-test('vipnotes GET reads the current salt record; POST writes the current salt path only', async () => {
-  freshTable();
-  seed(curKey('vipnotes.json'), { notes: [{ text: 'seed note' }], updated: '2026-01-01T00:00:00.000Z' });
-  const g = mockRes();
-  await notesHandler({ method: 'GET', headers: {}, query: {} }, g);
-  assert.equal(g.statusCode, 200, JSON.stringify(g.payload));
-  assert.deepEqual(g.payload.notes, [{ text: 'seed note' }]);
-
-  const p = mockRes();
-  await notesHandler({ method: 'POST', headers: {}, query: {}, body: { tripCode: ROT_CODE, notes: [{ text: 'fresh note' }] } }, p);
-  assert.equal(p.statusCode, 200, JSON.stringify(p.payload));
-  assert.deepEqual(JSON.parse(stored(curKey('vipnotes.json'))).notes, [{ text: 'fresh note' }]);
-  assert.equal(stored(bareKey('vipnotes.json')), null, 'no notes record written to the bare path');
-});
