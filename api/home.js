@@ -33,14 +33,7 @@ const html = `<!DOCTYPE html>
                                                       "name": "Theme Park Co-Pilot",
                                                           "description": "AI-powered Disneyland and Walt Disney World trip planner and guide. Build your perfect park day, monitor live wait times, and never waste time in the wrong line.",
                                                               "applicationCategory": "TravelApplication",
-                                                                  "operatingSystem": "Web, iOS, Android",
                                                                       "url": "https://themeparkcopilot.com",
-                                                                          "offers": {
-                                                                                "@type": "Offer",
-                                                                                      "price": "0",
-                                                                                            "priceCurrency": "USD",
-                                                                                                  "description": "Free trial available"
-                                                                                                      },
                                                                                                           "publisher": {
                                                                                                                 "@type": "Organization",
                                                                                                                       "name": "Lunchbox Dad, LLC",

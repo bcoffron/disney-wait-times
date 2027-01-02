@@ -13,15 +13,28 @@ function checkRateLimit(ip) {
 }
 
 async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  // CORS (spec 2 hardening): only the site's own origins may post from a
+  // browser. Reflect an allowlisted Origin; anything else gets no header.
+  const ALLOWED_ORIGINS = ['https://themeparkcopilot.com', 'https://www.themeparkcopilot.com'];
+  const reqOrigin = req.headers.origin || '';
+  if (ALLOWED_ORIGINS.includes(reqOrigin)) {
+    res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+    res.setHeader('Vary', 'Origin');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method === 'GET') return res.status(200).json({ ok: true });
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  if (reqOrigin && !ALLOWED_ORIGINS.includes(reqOrigin)) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
 
-  const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
+  // Rate-limit key (spec 2 hardening): x-vercel-forwarded-for is set by
+  // Vercel's edge and cannot be spoofed by the client; the raw
+  // x-forwarded-for first hop can, so it is no longer used.
+  const ip = req.headers['x-vercel-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress || 'unknown';
   if (!checkRateLimit(ip)) {
     return res.status(429).json({ error: 'Too many signups from this address. Please try again later.' });
   }
@@ -51,8 +64,11 @@ async function handler(req, res) {
       if (msg.includes('already exists') || msg.includes('duplicate')) {
         return res.status(200).json({ success: true });
       }
-      console.error('Resend contact error:', contactData);
-      return res.status(500).json({ error: 'Could not save email', detail: contactData });
+      // Spec 2 hardening: Resend's error payload can echo the submitted
+      // email — log only the status and error name, and return a generic
+      // error to the browser (no provider details).
+      console.error('Resend contact error:', contactRes.status, (contactData && contactData.name) || 'unknown');
+      return res.status(500).json({ error: 'Could not save email' });
     }
 
     // Welcome email DISABLED (Beau's ruling, 2027-01-01): the current template
@@ -81,7 +97,7 @@ async function handler(req, res) {
     return res.status(200).json({ success: true });
   } catch (err) {
     console.error('Subscribe error:', err.message);
-    return res.status(500).json({ error: 'Server error', detail: err.message });
+    return res.status(500).json({ error: 'Server error' });
   }
 }
 
