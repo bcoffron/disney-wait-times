@@ -7,7 +7,7 @@
 <link rel="preload" as="font" type="font/woff2" crossorigin href="https://fonts.gstatic.com/s/outfit/v15/QGYvz_MVcBeNP4NJtEtqUYLknw.woff2">
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy content="default-src 'self' https://app.themeparkcopilot.com; script-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://js.pusher.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://fonts.gstatic.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https: blob:; connect-src 'self' https://app.themeparkcopilot.com https://api.themeparks.wiki https://sockjs-mt1.pusher.com wss://ws-mt1.pusher.com; frame-ancestors 'none';">
+<meta http-equiv="Content-Security-Policy content="default-src 'self' https://app.themeparkcopilot.com; script-src 'self' 'unsafe-inline' https://fonts.googleapis.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://fonts.gstatic.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https: blob:; connect-src 'self' https://app.themeparkcopilot.com https://api.themeparks.wiki; frame-ancestors 'none';">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0
@@ -1101,21 +1101,6 @@ svg.leaflet-image-layer.leaflet-interactive path {
 .vip-banner-title{font-size:13px;font-weight:700;color:#fff}
 .vip-banner-sub{font-size:11px;color:rgba(255,255,255,0.85);margin-top:1px}
 
-/* ===== SECTION 11: SHARED VIP NOTES ===== */
-.vip-notes-card{background:linear-gradient(135deg,#FFFBF0,#FFF8E6);border:1.5px solid #D4A017;border-radius:var(--radius-sm);margin-bottom:8px;overflow:hidden;box-shadow:0 3px 12px rgba(201,134,10,0.15);font-family:'Outfit',sans-serif}
-.vip-notes-hdr{display:flex;align-items:center;gap:8px;padding:10px 12px 5px;border-bottom:1px solid rgba(212,160,23,0.2)}
-.vip-notes-lbl{font-size:11px;font-weight:800;color:#3A2800;font-family:'Outfit',sans-serif;flex:1;letter-spacing:.04em}
-.vip-notes-sub{font-size:9px;font-weight:400;color:#8A6820;font-family:'Outfit',sans-serif;padding:0 12px 7px;line-height:1.5}
-.vip-notes-meta{display:flex;align-items:center;gap:8px;padding:6px 12px;border-top:1px solid rgba(212,160,23,0.2)}
-.vip-author{font-size:10px;color:var(--gold-text);font-weight:600}
-.vip-presence{display:flex;align-items:center;gap:4px;font-size:10px;color:var(--text-dim)}
-.vip-presence-dot{width:6px;height:6px;border-radius:50%;background:var(--green);display:inline-block}
-.vip-sync-badge{font-size:9px;background:var(--gold-dim);color:var(--gold);padding:2px 6px;border-radius:99px;font-weight:600}
-.vip-ta{width:100%;background:transparent;border:none;outline:none;padding:10px 12px;color:#2A1E00;font-size:14px;font-family:'Outfit',sans-serif;font-weight:400;line-height:1.5;resize:none;min-height:80px;display:block;border-top:1px solid rgba(212,160,23,0.2)}
-.vip-ta::placeholder{font-family:'Outfit',sans-serif;font-size:9px;font-style:italic;color:#C0A030}
-.vip-notes-card,.vip-notes-card *{font-family:'Outfit',sans-serif}
-.vip-notes-component,.vip-notes-component *{font-family:'Outfit',sans-serif}
-
 /* ===== SECTION 7: SPLASH SCREEN ===== */
 /* &mdash; SPLASH SCREEN &mdash; */
 #splashScreen {
@@ -1536,39 +1521,6 @@ svg.leaflet-image-layer.leaflet-interactive path {
 .md-btn{padding:15px 36px;border-radius:12px;border:none;background:linear-gradient(135deg,#E8A020,#C9860A);color:#FFF;font-size:16px;font-weight:700;font-family:inherit;cursor:pointer;position:relative;z-index:2;animation:mdBtnPulse 2s ease-in-out infinite}
 @keyframes mdBtnPulse{0%,100%{box-shadow:0 4px 24px rgba(201,134,10,.6)}50%{box-shadow:0 4px 40px rgba(201,134,10,.9)}}
 
-.vip-notes-section{margin:8px 10px 6px;overflow:hidden;font-family:Outfit,sans-serif}
-.vn-collapsed{background:#FDF6E3;border:0.5px solid #D4A830;border-radius:8px;padding:7px 11px;margin:0 0 8px;font-size:9px;color:#8A6820;cursor:pointer;font-family:Outfit,sans-serif}
-#vipNotesSection,#vipNotesSection *{font-family:'Outfit',sans-serif!important}
-.vn-header{background:#D4A830;padding:7px 13px;display:flex;justify-content:space-between;align-items:center;border-radius:12px 12px 0 0}
-.vn-header-left{display:flex;flex-direction:column;gap:1px}
-.vn-header-title-row{display:flex;align-items:center;gap:5px}
-.vn-header-label{font-size:10px;font-weight:800;color:#3A2800}
-.vn-header-sub{font-size:8px;color:rgba(58,40,0,0.55)}
-.vn-title{font-size:11px;font-weight:800;color:#3A2800;font-family:'Outfit',sans-serif;line-height:1.2}
-.vn-subtitle{font-size:9px;font-weight:400;color:rgba(58,40,0,0.55);font-family:'Outfit',sans-serif}
-.vn-viewing-pill{background:#3A2800;border-radius:20px;padding:3px 8px;display:flex;align-items:center;gap:4px}
-.vn-dot{width:5px;height:5px;background:#4AE080;border-radius:50%;flex-shrink:0}
-#vnViewingCount{font-size:8px;font-weight:700;color:#F5D070}
-.vn-body{background:#FFFBF0;border:1.5px solid #D4A830;border-top:none;border-radius:0 0 12px 12px;overflow:hidden}
-.vn-inner-header{background:rgba(212,168,48,0.15);padding:8px 11px;display:flex;justify-content:space-between;align-items:center;border-bottom:0.5px solid rgba(212,168,48,0.4);font-size:11px;font-weight:700;font-family:'Outfit',sans-serif!important}
-.vn-inner-label{font-size:11px;font-weight:800;color:#3A2800}
-.vn-avatars{display:flex;align-items:center}
-.vn-avatar{width:18px;height:18px;border-radius:50%;border:1.5px solid #D4A830;display:flex;align-items:center;justify-content:center;font-size:7px;font-weight:700;color:#fff;margin-left:-5px;flex-shrink:0}
-.vn-avatars .vn-avatar:first-child{margin-left:0}
-.vn-instruction{padding:10px 11px 6px;font-size:9px;color:#8A6820;line-height:1.4}
-.vn-entry-block{padding:0 11px 5px}
-.vn-entry-author{font-size:8px;font-weight:700;color:#B8860B}
-.vn-entry-text{background:#FFF8E0;border-radius:6px;padding:5px 8px;margin-top:2px;font-size:10px;color:#2A1E00;line-height:1.4;font-family:'Outfit',sans-serif!important}
-.vn-add-trigger{border:1px dashed #D4A830;background:#FDF6E3;border-radius:8px;padding:10px 11px;margin:0 11px 10px;cursor:pointer}
-.vn-add-placeholder{font-size:9px;font-style:italic;color:#C0A030;font-family:'Outfit',sans-serif!important}
-.vn-input-area{padding:0 11px 10px}
-.vn-textarea{width:100%;box-sizing:border-box;background:#FFF8E0;border:1px solid #D4A830;border-radius:6px;padding:6px 8px;font-size:10px;color:#2A1E00;font-family:'Outfit',sans-serif!important;resize:none;outline:none}
-.vn-input-actions{display:flex;gap:6px;margin-top:6px}
-.vn-btn-save{background:#D4A830;color:#3A2800;border:none;border-radius:99px;padding:5px 14px;font-size:9px;font-weight:700;font-family:'Outfit',sans-serif!important;cursor:pointer}
-.vn-btn-cancel{background:none;color:#8A6820;border:1px solid rgba(212,168,48,0.4);border-radius:99px;padding:5px 14px;font-size:9px;font-weight:600;font-family:'Outfit',sans-serif!important;cursor:pointer}
-.vn-footer{border-top:0.5px solid rgba(212,168,48,0.3);padding:6px 11px;display:flex;gap:4px;align-items:center}
-.vn-footer-label{font-size:8px;color:#8A6820}
-.vn-footer-member{font-size:8px;font-weight:700;color:#B8860B}
 /* ===== INFO TAB ACCORDION ===== */
 .info-tab-wrap{background:var(--color-app-bg);padding-bottom:80px}
 .info-tab-header{padding:10px 14px 6px}
@@ -1704,6 +1656,32 @@ input, select, textarea { font-size: 16px !important; }
      BODY: New UI Structure  
      =================================================== -->
 <body>
+<script>
+/*spec1-purge:start*/
+// Spec 1 (pre-submission): shared notes are removed. On first launch of a
+// build without them, delete the notes an older build cached on this device.
+(function(){try{
+  if(localStorage.getItem('tpcp_notes_purge_v1'))return;
+  localStorage.removeItem('vn_entries_2');
+  localStorage.removeItem('vn_member_idx');
+  for(var i=0;i<localStorage.length;i++){
+    var k=localStorage.key(i);
+    if(!k||k.indexOf('tpcp_')!==0)continue;
+    try{
+      var v=JSON.parse(localStorage.getItem(k));
+      if(v&&typeof v==='object'){
+        var hit=false;
+        if('vipNotes' in v){delete v.vipNotes;hit=true;}
+        if('vnNotes' in v){delete v.vnNotes;hit=true;}
+        if(v.tripData&&typeof v.tripData==='object'&&('vipNotes' in v.tripData||'vnNotes' in v.tripData)){delete v.tripData.vipNotes;delete v.tripData.vnNotes;hit=true;}
+        if(hit)localStorage.setItem(k,JSON.stringify(v));
+      }
+    }catch(e){}
+  }
+  localStorage.setItem('tpcp_notes_purge_v1','1');
+}catch(e){}})();
+/*spec1-purge:end*/
+</script>
 
 <!-- ===== SECTION 7: SPLASH SCREEN ===== -->
 <div id="splashScreen" class="splash-screen">
@@ -1916,64 +1894,6 @@ input, select, textarea { font-size: 16px !important; }
         <div class="closed-list" id="closedList"></div>
       </div>
 
-      <!-- Schedule content -->
-      <div class="vip-notes-section" id="vipNotesSection" style="display:none">
-
-  <!-- Collapsed strip (shown when scrolled past) -->
-  <div class="vn-collapsed" id="vnCollapsed" style="display:none" onclick="vnExpand()"></div>
-
-  <!-- Full component -->
-  <div class="vn-full" id="vnFull">
-
-    <!-- Part 1: Gold strip header -->
-    <div class="vn-header">
-      <div class="vn-header-left">
-        <div class="vn-header-title-row">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="white" stroke="white" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-          <span class="vn-header-label">Group Wishlist &amp; Notes</span>
-        </div>
-        <div class="vn-header-sub">Everyone can add &amp; edit</div>
-      </div>
-          </div>
-
-    <!-- Part 2+3: Card body -->
-    <div class="vn-body">
-
-      <!-- Part 3: Inner header row -->
-      <div class="vn-inner-header">
-        <span class="vn-inner-label">Ride wishlist &amp; notes for your VIP host</span>
-        
-      </div>
-
-      <!-- Part 4: Instruction text -->
-      <div class="vn-instruction">Tell your host your must-dos, dining wishes, and anything the group needs. Edits sync live for everyone.</div>
-
-      <!-- Part 5: Entry list -->
-      <div id="vnEntryList"></div>
-
-      <!-- Part 6: Add new entry trigger -->
-      <div class="vn-add-trigger" id="vnAddTrigger" onclick="vnOpenInput()">
-        <span class="vn-add-placeholder">Tap to add your notes&hellip;</span>
-      </div>
-
-      <!-- Inline input (hidden until triggered) -->
-      <div class="vn-input-area" id="vnInputArea" style="display:none">
-        <textarea class="vn-textarea" id="vnTextarea" placeholder="Type your notes&hellip;" rows="3"></textarea>
-        <div class="vn-input-actions">
-          <button type="button" class="vn-btn-save" onclick="vnSaveEntry()">Save</button>
-          <button type="button" class="vn-btn-cancel" onclick="vnCancelInput()">Cancel</button>
-        </div>
-      </div>
-
-      <!-- Part 7: Presence footer -->
-      <div class="vn-footer" id="vnFooter" style="display:none">
-        <span class="vn-footer-label">Currently editing:</span>
-        <span class="vn-footer-member" id="vnFooterMember"></span>
-      </div>
-
-    </div>
-  </div>
-</div>
       <div id="tripSetupBanner" style="display:none;background:#FFFFFF;border-radius:11px;border:1.5px solid #C86030;padding:11px 13px;align-items:center;gap:11px;margin:8px 10px 0"><div style="width:36px;height:36px;background:rgba(200,96,48,0.10);border-radius:9px;display:flex;align-items:center;justify-content:center;flex-shrink:0"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#C86030" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="2"/><polyline points="9 11 12 14 22 4"/></svg></div><div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:700;color:#071E25">Complete your trip setup</div><div style="font-size:9px;color:#4A7A7C;line-height:1.35;margin-top:2px">Your schedule is a starting point &mdash; tell us about your group so the AI can personalise it.</div></div><a href="/pretrip.html" style="background:#C86030;color:#fff;font-size:9px;font-weight:700;border-radius:8px;padding:6px 10px;text-decoration:none;white-space:nowrap;flex-shrink:0">Set up &rarr;</a></div>
       <div id="cachedSchedBanner" style="display:none;background:#e8eef4;border-left:3px solid #8ba4bb;border-radius:4px;padding:8px 12px;margin:8px 8px 0;font-size:13px;color:#5a6d7e;font-family:Outfit,sans-serif;">&#x21BA; Last saved plan &mdash; updating&hellip;</div><div id="closureAlertsBanner" style="display:none;background:#fdf3e7;border-left:3px solid #e8a33d;border-radius:4px;padding:8px 12px;margin:8px 8px 0;font-size:13px;color:#7a5a22;font-family:Outfit,sans-serif;"></div><script>
 // Closure alerts banner: renders scan-annotated closure impacts (api/trip-closure-scan.js).
@@ -2462,12 +2382,6 @@ function tpcpMarkTripLoaded(){
 function tpcpTeardownProvisional(){
   try{
     var sc=document.getElementById('schedContent');
-    // renderSched parks the VIP notes singleton inside schedContent;
-    // an innerHTML clear would destroy the node, so park it back at
-    // its shell slot first -- the loaded renderSched finds it by id
-    // and re-inserts it into the new content exactly as it does today.
-    var vn=document.getElementById('vipNotesSection');
-    if(vn&&sc&&vn.parentNode===sc&&sc.parentNode) sc.parentNode.insertBefore(vn,sc);
     if(sc) sc.innerHTML='';
   }catch(e){}
   try{ var ib=document.getElementById('dayInfoBar'); if(ib) ib.innerHTML=''; }catch(e){}
@@ -3406,18 +3320,6 @@ function startScheduleSync(){
   }
 }
 
-//    VIP notes sync                                                         
-async function pushVipNotes(dayIdx,val){
-  try{
-    var code = localStorage.getItem('tpcp_code') || '';
-    var r = await fetch(SYNC_BASE+'/api/vipnotes',{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({day:dayIdx, notes:val, tripCode: code})
-    });
-    if(!r.ok) console.warn('[vipnotes] save failed', r.status);
-  }catch(e){ console.warn('[vipnotes] save error', e); }
-}
 
 //    Web Push retired Nov 4, 2026 (app-only; Claude msg 204 B8): the
 //    browser subscription flow that lived here is gone -- wait alerts
@@ -3789,55 +3691,6 @@ async function tpcpEnableWaitAlerts(){
 }
 
 
-function vnNewId(){ return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2,8); }
-
-function vnNorm(arr){
-  return JSON.stringify((arr||[]).slice().sort(function(a,b){
-    return String(a && a.id).localeCompare(String(b && b.id));
-  }));
-}
-
-function vnVisible(arr){
-  return (arr||[]).filter(function(e){ return e && !e.deleted; })
-    .sort(function(x,y){ return (x.ts||0) - (y.ts||0); });
-}
-
-function vnMerge(a, b){
-  var byId = {};
-  function consume(arr){
-    (arr||[]).forEach(function(e){
-      if(!e || typeof e !== 'object') return;
-      if(!e.id) e.id = 'ts-' + (e.ts || 0);
-      if(typeof e.updatedAt !== 'number') e.updatedAt = e.ts || 0;
-      var prev = byId[e.id];
-      if(!prev || (e.updatedAt||0) >= (prev.updatedAt||0)) byId[e.id] = e;
-    });
-  }
-  consume(a); consume(b);
-  return Object.keys(byId).map(function(k){ return byId[k]; });
-}
-
-async function pullVipNotes(){
-  try{
-    var r=await fetch(SYNC_BASE+'/api/vipnotes?t='+Date.now(),{cache:'no-store'});
-    if(!r.ok) return;
-    var data=await r.json();
-    if(!data||!Array.isArray(data.notes)) return;
-    var merged=vnApplySync(data.notes);
-    if(vnNorm(merged)!==vnNorm(data.notes)){
-      try{ await pushVipNotes(2,merged); }catch(e){}
-    }
-    notesLastSync=data.updated;
-  }catch(e){}
-}
-
-function startNotesSync(){
-  if(window._notesSyncStarted) return;
-  window._notesSyncStarted = true;
-  pullVipNotes();
-  window._notesSyncInterval = setInterval(pullVipNotes, 20*1000);
-}
-
 function applyScheduleUpdate(day, schedule){
   // Update in-memory schedule for the specified day and re-render if needed
   if(typeof scheduleData !== 'undefined' && scheduleData){
@@ -3867,49 +3720,13 @@ function showScheduleToast(){
   setTimeout(function(){if(toast.parentNode)toast.parentNode.removeChild(toast);}, 3000);
 }
 
-const PUSHER_ENABLED = false; // Set to true to re-enable Pusher real-time sync
-
-async function initPusher(){
-  if (!PUSHER_ENABLED) return; // Pusher disabled \u2014 using Vercel Blob poll instead
-  if(typeof Pusher === 'undefined') return;
-  if(!window.PUSHER_KEY || !window.PUSHER_CLUSTER) {
-    try {
-      var cfgR=await fetch(SYNC_BASE+'/api/config?t='+Date.now());
-      var cfgD=await cfgR.json();
-      if(cfgD.pusherKey) window.PUSHER_KEY=cfgD.pusherKey;
-      if(cfgD.pusherCluster) window.PUSHER_CLUSTER=cfgD.pusherCluster;
-    } catch(e) {}
-  }
-  if(!window.PUSHER_KEY || !window.PUSHER_CLUSTER) return;
-  try{
-    var pusherClient = new Pusher(window.PUSHER_KEY, {cluster: window.PUSHER_CLUSTER});
-    var tripChannel = pusherClient.subscribe('trip-sync');
-    tripChannel.bind('notes-updated', function(data){
-      if(data && data.notes) {
-        try{localStorage.setItem('vn_entries_2',JSON.stringify(data.notes));}catch(e){}
-        var vnEl=document.getElementById('vnEntryList');
-      if(typeof renderVipBanner==='function')renderVipBanner(curDay);
-        if(vnEl && typeof vnRenderEntries === 'function') vnRenderEntries();
-      }
-    });
-    tripChannel.bind('schedule-updated', function(data){
-      if(isAdmin()) return; // admin doesn't re-apply their own changes
-      if(data && typeof applyScheduleUpdate === 'function'){
-        applyScheduleUpdate(data.day, data.schedule);
-        showScheduleToast();
-      }
-    });
-  }catch(e){console.error('Pusher init error',e);}
-}
-
-// ===== VERCEL BLOB POLL \u2014 replaces Pusher real-time sync =====
-// Polls /api/trip every 10s for schedule + VIP notes updates, and (msg 94
+// ===== VERCEL BLOB POLL =====
+// Polls /api/trip every 10s for schedule updates, and (msg 94
 // (i)) carries the recorded push episodes the foreground poll backstop
 // renders when the native shell never hands a push to the app listener.
 // Runs for EVERY role while foregrounded: the schedule-ingest below stays
 // guest-scoped, but episode presentation is role-neutral (the leader's
 // own test send must render on the leader's phone too).
-// To re-enable Pusher: set PUSHER_ENABLED = true above and remove this poll
 
 var _blobPollInterval = null;
 var _blobPollLastHash = null;
@@ -3995,12 +3812,6 @@ function startBlobPoll() {
           if (typeof renderSched === 'function') renderSched(window.curDay || 1);
           if (typeof renderDayInfoBar === 'function') renderDayInfoBar();
           if (typeof renderVipBanner === 'function') renderVipBanner(curDay);
-        }
-        // Update VIP notes on Day 2
-        var onDay2 = (window.curDay === 2) || (window.currentDay === 2);
-        if (onDay2) {
-          var rawNotes = data.tripData.vipNotes || data.tripData.vnNotes || null;
-          if (rawNotes && typeof vnApplySync === 'function') vnApplySync(rawNotes);
         }
       })
       .catch(function() {});
@@ -5423,225 +5234,8 @@ function saveEntry(){if(addSecIdx===null)return;var t=document.getElementById('n
 /* ===== VIP NOTES COMPONENT (vn-*) ===== */
 
 // Member identity: index stored in localStorage (0=Brandon,1=Emily,2=Parker,3=Megan)
-function vnGetMember(){
-  var idx=parseInt(localStorage.getItem('vn_member_idx')||'0',10);
-  var members=(TRIP_CONFIG.members||[]);
-  return members[idx]||members[0]||{firstName:'Guest',lastName:'',lastInitial:'',color:'#D4A830'};
-}
-
-// Render avatar stack
-function vnRenderAvatars(){
-  var el=document.getElementById('vnAvatars');
-  if(!el)return;
-  var members=TRIP_CONFIG.members||[];
-  el.innerHTML=members.map(function(m){
-    return '<div class="vn-avatar" style="background:'+m.color+'">'+(m.firstName[0]||'')+(m.lastInitial||m.lastName[0]||'')+'</div>';
-  }).join('');
-}
-
-// Load/save entries via localStorage
-function vnLoadEntries(){
-  try{return JSON.parse(localStorage.getItem('vn_entries_2')||'[]');}catch(e){return [];}
-}
-
 // Escape HTML for entry text
 function vnEsc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
-
-// Render entry list
-function vnRenderEntries(){
-  var list=document.getElementById('vnEntryList');
-  if(!list) return;
-  var entries=vnVisible(vnLoadEntries());
-  if(!entries.length){list.innerHTML='<div style="font-size:11px;color:#8A6820;padding:8px 4px;text-align:center;font-family:Outfit,sans-serif!important">No notes yet<br>tap + to add one</div>';return;}
-  list.innerHTML=entries.map(function(e,i){
-    return '<div class="vn-entry-block" data-id="'+e.id+'" style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">'
-      +'<div class="vn-text" style="font-size:13px;color:#3A2800;flex:1;line-height:1.45">'+e.text+'</div>'
-      +'<div style="display:flex;flex-direction:row;gap:12px;flex-shrink:0;align-items:center;">'
-      +'<span onclick="vnEditEntry(\''+ e.id +'\')" style="cursor:pointer;" title="Edit">'
-        +'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#B8860B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>'
-      +'</span>'
-      +'<span onclick="vnDeleteEntry(\''+ e.id +'\')" style="cursor:pointer;" title="Delete">'
-        +'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#A02020" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>'
-      +'</span>'
-      +'</div>'
-    +'</div>';
-  }).join('');
-  // Update collapsed state
-  var n=entries.length;
-  var collapsed=document.getElementById('vnCollapsed');
-  if(collapsed){
-    if(n>0){collapsed.textContent='\u2605 '+n+' note'+(n===1?'':'s')+' \u2014 tap to expand';}
-    else{collapsed.textContent='Group wishlist \u2605 tap to add your notes';}
-  }
-}
-
-
-function vnOpenInput(){
-  var trigger=document.getElementById('vnAddTrigger');
-  var area=document.getElementById('vnInputArea');
-  var ta=document.getElementById('vnTextarea');
-  if(trigger)trigger.style.display='none';
-  if(area)area.style.display='';
-  if(ta){ta.value='';ta.focus();}
-  vnShowFooter();
-}
-
-// Cancel input
-
-function vnCancelInput(){
-  var trigger=document.getElementById('vnAddTrigger');
-  var area=document.getElementById('vnInputArea');
-  if(area)area.style.display='none';
-  if(trigger)trigger.style.display='';
-  vnHideFooter();
-}
-
-// Save entry
-
-async function vnSaveEntry(){
-  var ta=document.getElementById('vnTextarea');
-  if(!ta) return;
-  var text=ta.value.trim();
-  if(!text){vnCancelInput();return;}
-  vnCancelInput();
-  await vnSyncChange(function(base){
-    base.push({id:vnNewId(),text:text,ts:Date.now(),updatedAt:Date.now(),
-      author:(typeof vnGetMember==='function'?vnGetMember():undefined)});
-    return base;
-  });
-}
-
-function vnShowFooter(){
-  var footer=document.getElementById('vnFooter');
-  var name=document.getElementById('vnFooterMember');
-  var m=vnGetMember();
-  if(name)name.textContent=m.firstName+' '+m.lastInitial+'.';
-  if(footer)footer.style.display='';
-}
-
-function vnHideFooter(){
-  var footer=document.getElementById('vnFooter');
-  if(footer)footer.style.display='none';
-}
-
-// Collapsed state text
-
-function vnUpdateCollapsed(){
-  var collapsed=document.getElementById('vnCollapsed');
-  if(!collapsed)return;
-  var entries=vnLoadEntries();
-  if(entries.length>0){
-    var seen={};
-    entries.forEach(function(e){seen[e.authorName]=1;});
-    var n=Object.keys(seen).length;
-    collapsed.textContent='Group wishlist \u00b7 '+n+' member'+(n===1?'':'s')+' added notes \u00b7 tap to expand';collapsed.textContent=sanitizeText(collapsed.textContent);
-  } else {
-    collapsed.textContent='Group wishlist \u00b7 tap to add your notes';collapsed.textContent=sanitizeText(collapsed.textContent);
-  }
-}
-
-// Expand from collapsed
-function vnSaveEntries(entries){
-  try{localStorage.setItem('vn_entries_2',JSON.stringify(entries));}catch(e){}
-}
-function vnEditEntry(id){
-  var entries=vnLoadEntries();
-  var e=entries.filter(function(x){return x&&x.id===id;})[0];
-  if(!e) return;
-  var list=document.getElementById('vnEntryList');
-  var row=list.querySelector('.vn-entry-block[data-id="'+id+'"]');
-  if(!row) return;
-  row.innerHTML='<div style="flex:1;">'
-    +'<textarea id="vnEditTA" style="width:100%;font-size:13px;font-family:Outfit,sans-serif;padding:6px;border:1px solid #D4A830;border-radius:6px;color:#3A2800;resize:vertical;">'+e.text+'</textarea>'
-    +'<div style="display:flex;gap:6px;margin-top:6px;">'
-      +'<span onclick="vnSaveEdit(\''+ id +'\')" style="cursor:pointer;font-size:11px;font-weight:600;color:#1A6860;padding:3px 8px;background:#E8F5F3;border-radius:6px;">Save</span>'
-      +'<span onclick="vnRenderEntries()" style="cursor:pointer;font-size:11px;font-weight:600;color:#666;padding:3px 8px;background:#F0F0F0;border-radius:6px;">Cancel</span>'
-    +'</div>'
-  +'</div>';
-}
-async function vnSaveEdit(id){
-  var ta=document.getElementById('vnEditTA');
-  var newText=ta?String(ta.value).trim():'';
-  if(!newText){vnRenderEntries();return;}
-  await vnSyncChange(function(base){
-    for(var j=0;j<base.length;j++){if(base[j].id===id){base[j].text=newText;base[j].updatedAt=Date.now();break;}}
-    return base;
-  });
-}
-function vnDeleteEntry(id){
-  var list=document.getElementById('vnEntryList');
-  var row=list.querySelector('.vn-entry-block[data-id="'+id+'"]');
-  if(!row) return;
-  row.innerHTML='<div style="flex:1;font-size:11px;color:#A02020;">Delete this note?'
-    +'<span onclick="vnConfirmDelete(\''+ id +'\')" style="cursor:pointer;font-size:10px;font-weight:600;color:#A02020;margin-left:8px;padding:2px 6px;background:#FFF0F0;border-radius:4px;">Yes, delete</span>'
-    +'<span onclick="vnRenderEntries()" style="cursor:pointer;font-size:10px;font-weight:600;color:#1A6860;margin-left:6px;padding:2px 6px;background:#E8F5F3;border-radius:4px;">Cancel</span>'
-  +'</div>';
-}
-async function vnConfirmDelete(id){
-  await vnSyncChange(function(base){
-    for(var j=0;j<base.length;j++){if(base[j].id===id){base[j].deleted=true;base[j].updatedAt=Date.now();break;}}
-    return base;
-  });
-}
-
-function vnExpand(){
-  var full=document.getElementById('vnFull');
-  var collapsed=document.getElementById('vnCollapsed');
-  if(full)full.style.display='';
-  if(collapsed)collapsed.style.display='none';
-}
-
-// Scroll-based collapse
-function vnCheckScroll(){
-  var section=document.getElementById('vipNotesSection');
-  var full=document.getElementById('vnFull');
-  var collapsed=document.getElementById('vnCollapsed');
-  if(!section||!full||!collapsed)return;
-  var rect=section.getBoundingClientRect();
-  var container=document.getElementById('tabSchedule');
-  var contRect=container?container.getBoundingClientRect():{top:0};
-  if(rect.bottom < contRect.top){
-    full.style.display='none';
-    collapsed.style.display='';
-  } else {
-    if(full.style.display==='none'){full.style.display='';collapsed.style.display='none';}
-  }
-}
-
-// Apply synced entries from server
-async function vnSyncChange(applyFn){
-  var server=[];
-  try{
-    var r=await fetch(SYNC_BASE+'/api/vipnotes?t='+Date.now(),{cache:'no-store'});
-    if(r.ok){ var d=await r.json(); if(d&&Array.isArray(d.notes)) server=d.notes; }
-  }catch(e){}
-  var base=vnMerge(server,vnLoadEntries());
-  var next=applyFn(base)||base;
-  vnSaveEntries(next);
-  vnRenderEntries();
-  try{ await pushVipNotes(2,next); }catch(e){}
-}
-
-function vnApplySync(rawNotes){
-  var incoming=Array.isArray(rawNotes)?rawNotes:(typeof rawNotes==='string'?(function(){try{return JSON.parse(rawNotes);}catch(e){return [];}}()):[]);
-  if(!Array.isArray(incoming)) incoming=[];
-  var local=vnLoadEntries();
-  var merged=vnMerge(incoming,local);
-  if(vnNorm(merged)!==vnNorm(local)){
-    vnSaveEntries(merged);
-    var vnSec=document.getElementById('vipNotesSection');
-    var typing=vnSec&&vnSec.contains(document.activeElement)&&document.activeElement!==document.body;
-    if(!typing) vnRenderEntries();
-  }
-  return merged;
-}
-function vnInit(){
-  vnRenderAvatars();
-  vnRenderEntries();
-  vnUpdateCollapsed();
-  var container=document.getElementById('tabSchedule');
-  if(container)container.addEventListener('scroll',vnCheckScroll,{passive:true});
-}
 
 //    Per-ride AI reroute                                                    
 // WAIT_PATTERNS return hint (Claude msg 292, ruling on msg 289; built
@@ -6549,7 +6143,7 @@ function renderSched(){
       h+='<div class="sec-hdr"><div class="sec-lbl">'+sec.title.replace(/^[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\uFE0F\u20E3\u200D]+/gu,'').trim()+'</div><div class="sec-line"></div></div>';
     }
     sec.entries.forEach(function(e,ei){
-      // VIP Notes: static component in DOM handles display \u2014 skip entry
+      // Notes placeholder entry in stored schedules \u2014 never rendered as a card
       if(e.isVipNotes){ return; }
       // Regular card
       var bc='ride-block';
@@ -6620,10 +6214,8 @@ function renderSched(){
     if(editMode)h+='<button class="add-btn" onclick="openModal('+si+')">+ Add entry here</button>';
   });
   if(editMode)h+='<div class="edit-hint">Tap any time or title to edit inline</div>';
-  var _vnSec=document.getElementById('vipNotesSection');if(_vnSec)_vnSec.remove();
   if(typeof renderLLReceiptBlock==='function')h+=renderLLReceiptBlock(curDay);
   document.getElementById('schedContent').innerHTML=h;
-  if(_vnSec){var _sc=document.getElementById('schedContent');var _fsh=_sc.querySelector('.sec-hdr');if(_fsh&&_fsh.nextSibling)_sc.insertBefore(_vnSec,_fsh.nextSibling);else _sc.appendChild(_vnSec);}
   if(typeof checkShowSetupBanner==='function')checkShowSetupBanner();
   setTimeout(attachDiningListeners,0);
   updateWaitPillVisibility();
@@ -8891,9 +8483,7 @@ function enterSplash(skipAnim) {
     if (typeof startWazeChecks === 'function') startWazeChecks();
     if (typeof renderDayInfoBar === 'function') renderDayInfoBar(1);
     if (typeof scheduleWeatherCheck === 'function') scheduleWeatherCheck();
-    if (typeof startNotesSync === 'function') startNotesSync();
-    if (typeof initPusher === 'function') initPusher();
-    // Start blob poll on load (replaces Pusher sync while PUSHER_ENABLED = false).
+    // Start blob poll on load.
     // Every role: the poll also carries the foreground episode backstop.
     if (typeof startBlobPoll === 'function') startBlobPoll();
     if (typeof warmCachesFromServer === 'function') warmCachesFromServer();
@@ -9004,30 +8594,6 @@ function renderVipBanner(dayNum) {
     banner.className = 'vip-banner';
     banner.innerHTML = '<svg class="vip-banner-icon" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M14 4L16.5 10H23L17.8 13.8L19.8 20L14 16.3L8.2 20L10.2 13.8L5 10H11.5L14 4Z" fill="rgba(255,255,255,0.9)"/></svg><div class="vip-banner-text"><div class="vip-banner-title">VIP Tour Day &mdash; 10:00 AM to 5:00 PM</div><div class="vip-banner-sub">Your guide handles all skip-the-line access.</div></div>';
     container.insertBefore(banner, container.firstChild);
-    // Show VN notes section - create dynamically if renderSched destroyed it
-    var vnSec = document.getElementById('vipNotesSection');
-    if (!vnSec) {
-      vnSec = document.createElement('div');
-      vnSec.className = 'vip-notes-section';
-      vnSec.id = 'vipNotesSection';
-      vnSec.innerHTML = sanitizeText('<div class="vn-collapsed" id="vnCollapsed" style="display:none" onclick="vnExpand()"></div><div class="vn-full" id="vnFull"><div class="vn-header"><div class="vn-header-left"><div class="vn-header-title-row"><svg width="16" height="16" viewBox="0 0 24 24" fill="white" stroke="white" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg><div class="vn-title-stack"><div class="vn-title">Group Wishlist &amp; Notes</div><div class="vn-subtitle">Everyone can add &amp; edit</div></div></div></div></div><div class="vn-body"><div class="vn-instruction">Tell your host your must-dos, dining wishes, and anything the group needs. Edits sync live for everyone.</div><div id="vnEntryList"></div><div class="vn-add-trigger" id="vnAddTrigger" onclick="vnOpenInput()"><span class="vn-add-placeholder">Tap to add your notes</span></div><div class="vn-input-area" id="vnInputArea" style="display:none"><textarea class="vn-textarea" id="vnTextarea" placeholder="Type your notes" rows="3"></textarea><div class="vn-input-actions"><button type="button" class="vn-btn-save" onclick="vnSaveEntry()">Save</button><button type="button" class="vn-btn-cancel" onclick="vnCancelInput()">Cancel</button></div></div><div class="vn-footer" id="vnFooter" style="display:none"><span class="vn-footer-label">Currently editing:</span><span class="vn-footer-member" id="vnFooterMember"></span></div></div></div>');
-    }
-    vnSec.style.display = '';
-    // Insert after the VIP Tour section header
-    var firstSecHdr = container.querySelector('.sec-hdr');
-    if (firstSecHdr && firstSecHdr.nextSibling) {
-      container.insertBefore(vnSec, firstSecHdr.nextSibling);
-    } else if (banner && banner.nextSibling) {
-      container.insertBefore(vnSec, banner.nextSibling);
-    } else {
-      container.appendChild(vnSec);
-    }
-    if (typeof vnInit === 'function') setTimeout(function(){vnInit();},0);
-    // Repopulate from cache immediately to avoid empty-flash
-    try{if(typeof vnRenderEntries==='function')vnRenderEntries();}catch(_e){}
-  } else {
-    var vnSec2 = document.getElementById('vipNotesSection');
-    if (vnSec2) vnSec2.style.display = 'none';
   }
 }
 
@@ -9286,21 +8852,11 @@ document.addEventListener('DOMContentLoaded', function() {
     var activeTab=document.querySelector(".day-tab.active");
     var uIdx=-1;document.querySelectorAll(".day-tab").forEach(function(t,i){if(t===activeTab)uIdx=i;});
     var isVipDay=!!(activeTab&&(activeTab.classList.contains("vip-tab")||(window.TRIP_CONFIG&&TRIP_CONFIG.days&&TRIP_CONFIG.days[uIdx]&&TRIP_CONFIG.days[uIdx].isVip)));
-    var s=document.getElementById("vipNotesSection");
-    if(!s){
-      if(isVipDay&&typeof renderVipBanner==="function"){
-        var tabs=document.querySelectorAll(".day-tab");
-        var dayIdx=0;
-        tabs.forEach(function(t,i){if(t===activeTab)dayIdx=i;});
-        renderVipBanner(dayIdx);
-      }
-      return;
-    }
-    if(isVipDay){
-      s.style.display="";
-      if(typeof vnInit==="function")setTimeout(function(){vnInit();},0);
-    }else{
-      s.style.display="none";
+    if(isVipDay&&typeof renderVipBanner==="function"&&!document.querySelector(".vip-banner")){
+      var tabs=document.querySelectorAll(".day-tab");
+      var dayIdx=0;
+      tabs.forEach(function(t,i){if(t===activeTab)dayIdx=i;});
+      renderVipBanner(dayIdx);
     }
   }
   document.addEventListener("DOMContentLoaded",function(){

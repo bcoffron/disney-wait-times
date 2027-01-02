@@ -57,3 +57,17 @@ test('no server file references pusher; vipnotes survives only in the salt-path 
   assert.deepEqual(pusherHits, [], 'pusher references remain: ' + pusherHits.join(', '));
   assert.deepEqual(vipnotesHits, [], 'vipnotes references remain: ' + vipnotesHits.join(', '));
 });
+
+test('client (app.html): notes UI and Pusher are out; the first-launch purge is in', () => {
+  const html = read('app.html');
+  assert.ok(html.includes('tpcp_notes_purge_v1'), 'first-launch purge of cached notes must be present');
+  // The purge block names the legacy storage keys and fields it deletes; it is
+  // the cleanup crew, not the feature — strip its marked span before scanning.
+  const stripped = html.replace(/\/\*spec1-purge:start\*\/[\s\S]*?\/\*spec1-purge:end\*\//, '');
+  const lower = stripped.toLowerCase();
+  const tokens = ['pusher', 'vipnotessection', '/api/vipnotes', 'vn_entries', 'vn_member',
+    'initpusher', 'startnotessync', 'pullvipnotes', 'pushvipnotes', 'vnapplysync', 'vninit',
+    'vnrender', 'vnsaveentries', 'vnloadentries', 'vnsyncchange', 'pusher_enabled', 'group wishlist'];
+  const hits = tokens.filter((t) => lower.includes(t));
+  assert.deepEqual(hits, [], 'notes/Pusher remnants in app.html: ' + hits.join(', '));
+});
