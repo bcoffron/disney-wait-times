@@ -55,8 +55,11 @@ async function handler(req, res) {
       return res.status(500).json({ error: 'Could not save email', detail: contactData });
     }
 
-    // Send welcome email — non-fatal if fails
-    try {
+    // Welcome email DISABLED (Beau's ruling, 2027-01-01): the current template
+    // has no unsubscribe mechanism and no postal address. Do not re-enable until
+    // a compliant template exists; re-enable by setting WELCOME_EMAIL_ENABLED=1
+    // in the Vercel project environment. Signup/contact creation is unaffected.
+    if (process.env.WELCOME_EMAIL_ENABLED === '1') try {
       await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${RESEND_API_KEY}`, 'Content-Type': 'application/json' },
