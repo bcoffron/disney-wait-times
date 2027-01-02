@@ -15,11 +15,18 @@ test('notes endpoint and pusher-config endpoint are deleted (404 in production)'
   assert.equal(existsSync(join(root, 'api/config.js')), false, 'api/config.js must not exist');
 });
 
-test('vercel.json routes nothing to the deleted endpoints', () => {
+test('vercel.json sends the deleted endpoints to the 404 handler, ahead of the homepage catch-all', () => {
   const v = JSON.parse(read('vercel.json'));
   const fnKeys = Object.keys(v.functions || {});
   assert.ok(!fnKeys.some((k) => /vipnotes|api\/config\.js/.test(k)), 'no functions entry for the deleted endpoints');
-  assert.ok(!/vipnotes/.test(JSON.stringify(v.rewrites || [])), 'no rewrite references vipnotes');
+  const rewrites = v.rewrites || [];
+  const catchAll = rewrites.findIndex((r) => r.source === '/:path*' && r.destination === '/api/home');
+  assert.ok(catchAll > -1, 'homepage catch-all rewrite present (ordering baseline)');
+  for (const p of ['/api/vipnotes', '/api/config']) {
+    const i = rewrites.findIndex((r) => r.source === p && r.destination === '/api/not-found');
+    assert.ok(i > -1, p + ' must rewrite to /api/not-found');
+    assert.ok(i < catchAll, p + ' rewrite must precede the homepage catch-all');
+  }
 });
 
 test('pusher package is gone from package.json and the lock file', () => {
