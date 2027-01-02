@@ -135,6 +135,8 @@ jobs:
         run: node --test test/salt-rotation.test.mjs
       - name: Notes endpoint removed suite (spec 1)
         run: node --test test/notes-endpoint-removed.test.mjs
+      - name: Homepage + subscribe hardening suite (spec 2)
+        run: node --test test/home-subscribe-hardening.test.mjs
       - name: Registry guard suite (msg 237)
         run: node --test test/registry-guard.test.mjs
       - name: Registry snapshot suite (msg 243)
